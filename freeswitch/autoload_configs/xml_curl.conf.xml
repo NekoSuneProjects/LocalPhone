@@ -1,0 +1,13 @@
+<!-- FreeSWITCH asks the LocalPhone server for call routing + SIP logins.
+     Replace SERVICE_KEY with the server's LOCALPHONE_SERVICE_KEY, and the URL if the server is elsewhere. -->
+<configuration name="xml_curl.conf" description="LocalPhone">
+  <bindings>
+    <binding name="localphone">
+      <param name="gateway-url" value="http://127.0.0.1:8787/api/fs/xml" bindings="dialplan|directory"/>
+      <param name="gateway-credentials" value="freeswitch:SERVICE_KEY"/>
+      <param name="auth-scheme" value="basic"/>
+      <param name="timeout" value="5"/>
+      <param name="disable-100-continue" value="true"/>
+    </binding>
+  </bindings>
+</configuration>

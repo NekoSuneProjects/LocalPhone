@@ -1,0 +1,7 @@
+<!-- Add this <list> inside <network-lists> in /etc/freeswitch/autoload_configs/acl.conf.xml.
+     Calls from these IPs (the Discord bot's SIP phone) skip SIP auth, and the LocalPhone server
+     trusts their caller ID. Use the same IP in the server's LOCALPHONE_BOT_IPS. -->
+<list name="lp-bot" default="deny">
+  <node type="allow" cidr="127.0.0.1/32"/>
+  <!-- <node type="allow" cidr="10.0.0.5/32"/>  the bot's IP if it runs on another machine -->
+</list>

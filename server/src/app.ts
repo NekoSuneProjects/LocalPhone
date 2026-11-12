@@ -1,0 +1,961 @@
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { rm, stat, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Config } from './config.ts';
+import { buildPlans } from './numbering/plans.ts';
+import { Numbering } from './numbering/numbers.ts';
+import { openDb, isTaken, claimNumber, seedSystemNumber, logBlocked } from './db.ts';
+import type { Db } from './db.ts';
+import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts';
+import { RateLimiter } from './ratelimit.ts';
+import { transcribe } from './transcribe.ts';
+import { validateRich } from './rich.ts';
+import { createFeatures } from './features.ts';
+import type { Features } from './features.ts';
+import { isDnd } from './settings.ts';
+import { FLAGS } from './numbering/plans.ts';
+import { Push, eventToPush } from './push.ts';
+import { createIntegrations } from './integrations.ts';
+import type { EslHandle } from './esl.ts';
+import { dialplanXml, directoryXml, NOT_FOUND_XML, a1Hash, newSipPassword, sipUser, e164FromSip } from './freeswitch.ts';
+
+import { HttpError } from './errors.ts';
+export { HttpError };
+
+export interface UserRow { id: number; username: string; display_name: string; pass_hash: string; country: string; role: string }
+export interface Ctx { req: IncomingMessage; url: URL; params: string[]; body: any; userId: number | null; service: boolean }
+
+export interface LinkedAccount { platform: string; platformUserId: string }
+/** Everything pushed to apps (/api/events) and bot bridges (/api/bridge/events). */
+export interface LpEvent {
+  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'typing';
+  recipientUserId: number | null;
+  recipientLinked: LinkedAccount[];
+  data: Record<string, unknown>;
+}
+
+const PLATFORMS = /^[a-z0-9_-]{2,20}$/;
+export type Handler = (ctx: Ctx) => unknown;
+export type Route = [string, RegExp, Handler];
+
+const MAX_BODY = 64 * 1024;
+const MAX_MEDIA = 20 * 1024 * 1024;
+const MEDIA_TYPES = ['image/', 'video/', 'audio/', 'application/pdf', 'text/plain'];
+
+async function readJson(req: IncomingMessage): Promise<any> {
+  if (req.method === 'GET' || req.method === 'HEAD') return {};
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, 'Body too large');
+    chunks.push(c as Buffer);
+  }
+  if (!chunks.length) return {};
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (String(req.headers['content-type']).startsWith('application/x-www-form-urlencoded')) return new URLSearchParams(text);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON');
+  }
+}
+
+function send(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
+  const numbering = new Numbering(buildPlans(config), config.defaultCountry);
+  const taken = (e164: string) => isTaken(db, e164);
+
+  // Hard-coded system lines for every enabled country.
+  for (const p of numbering.plans.values()) {
+    seedSystemNumber(db, `+${p.countryCode}${p.supportNsn}`, 'LocalPhone Support');
+    seedSystemNumber(db, `+${p.countryCode}${p.echoNsn}`, 'Echo Test');
+  }
+
+  const getUser = (id: number) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+  const userNumbers = (id: number) =>
+    (db.prepare('SELECT e164, is_primary, label FROM numbers WHERE user_id = ? ORDER BY is_primary DESC, created_at').all(id) as {
+      e164: string; is_primary: number; label: string | null;
+    }[]).map((n) => ({ e164: n.e164, display: numbering.display(n.e164), local: numbering.displayLocal(n.e164),
+      flag: FLAGS[numbering.locate(n.e164)?.plan.country ?? ''] ?? '', primary: !!n.is_primary, label: n.label }));
+
+  const publicUser = (u: UserRow) => ({
+    id: u.id, username: u.username, displayName: u.display_name, country: u.country, role: u.role, numbers: userNumbers(u.id),
+  });
+
+  /** STUN + short-lived TURN credentials (coturn --use-auth-secret REST scheme). */
+  const iceServersFor = (who: string) => {
+    const servers: { urls: string; username?: string; credential?: string }[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+    if (config.turnUrls?.length && config.turnSecret) {
+      const username = `${Math.floor(Date.now() / 1000) + 24 * 3600}:${who}`;
+      const credential = createHmac('sha1', config.turnSecret).update(username).digest('base64');
+      for (const u of config.turnUrls) servers.push({ urls: u, username, credential });
+    }
+    return servers;
+  };
+
+  const requireUser = (ctx: Ctx): UserRow => {
+    const u = ctx.userId !== null ? getUser(ctx.userId) : undefined;
+    if (!u) throw new HttpError(401, 'Login required');
+    return u;
+  };
+
+  const countryOf = (c: unknown, fallback: string) => {
+    const cc = String(c ?? fallback).toUpperCase();
+    if (!numbering.plans.has(cc)) throw new HttpError(400, `Country ${cc} is not enabled`, { enabled: [...numbering.plans.keys()] });
+    return cc;
+  };
+
+  /** Generate + atomically claim a random free number. */
+  const assignRandom = (userId: number, country: string, range?: string, primary = false): string => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let [pick] = numbering.suggest(taken, 1, country, range);
+      if (!pick && !range && features?.maybeExpand()) [pick] = numbering.suggest(taken, 1, country, range);
+      if (!pick) throw new HttpError(409, 'No free numbers left in that area. Ask an admin to add an area code.');
+      if (claimNumber(db, pick, userId, primary)) {
+        if (country === 'US') features?.maybeExpand();
+        return pick;
+      }
+    }
+    throw new HttpError(503, 'Could not assign a number, try again');
+  };
+
+  const ensureCanAdd = (userId: number) => {
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM numbers WHERE user_id = ?').get(userId) as { n: number }).n;
+    if (n >= config.maxNumbersPerUser) throw new HttpError(409, `Max ${config.maxNumbersPerUser} numbers per account`);
+  };
+
+  // ---- events ----
+  const bus = new EventEmitter();
+  bus.setMaxListeners(0);
+  const linkedOf = (userId: number): LinkedAccount[] =>
+    (db.prepare('SELECT platform, platform_user_id FROM linked_accounts WHERE user_id = ?').all(userId) as {
+      platform: string; platform_user_id: string;
+    }[]).map((r) => ({ platform: r.platform, platformUserId: r.platform_user_id }));
+  const ownerOf = (e164: string) =>
+    db.prepare('SELECT n.user_id, n.kind, n.label, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ?')
+      .get(e164) as { user_id: number | null; kind: string; label: string | null; display_name: string | null } | undefined;
+  let features: Features | undefined;
+  const emit = (ev: LpEvent) => bus.emit('event', features ? features.filterEvent(ev) : ev);
+  const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
+  bus.on('event', (ev: LpEvent) => {
+    if (!ev.recipientUserId || !push.enabled) return;
+    const msg = eventToPush(ev);
+    if (msg) void push.toUser(ev.recipientUserId, msg);
+  });
+
+
+  /** Shared by the app API and the bot bridge. */
+  /** Has the owner of `callee` blocked `caller`? Support/system lines can never be blocked. */
+  const isBlockedBy = (callee: string, caller: string) => {
+    if (numbering.isSystem(caller)) return false;
+    const owner = ownerOf(callee);
+    if (!owner?.user_id) return false;
+    return !!db.prepare('SELECT 1 FROM blocked_numbers WHERE user_id = ? AND e164 = ?').get(owner.user_id, caller);
+  };
+  const bootstrapAdmin = (u: UserRow) => {
+    if (u.role !== 'admin' && config.adminUsers.includes(u.username.toLowerCase())) {
+      db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(u.id);
+      u.role = 'admin';
+    }
+    return u;
+  };
+  const requireAdmin = (ctx: Ctx) => {
+    const u = requireUser(ctx);
+    if (u.role !== 'admin') throw new HttpError(403, 'Admins only');
+    return u;
+  };
+
+  /** Validate media ids (uploaded by this sender, or by a service) and return their public info. */
+  const checkMedia = (ids: unknown, senderId: number | null) => {
+    if (ids === undefined || ids === null) return [];
+    if (!Array.isArray(ids) || ids.length > 10) throw new HttpError(400, 'media must be a list of up to 10 ids');
+    return ids.map((id) => {
+      const m = db.prepare('SELECT id, mime, size, name, owner_user_id FROM media WHERE id = ?').get(String(id)) as any;
+      if (!m || (senderId !== null && m.owner_user_id !== senderId)) throw new HttpError(400, `Unknown media ${id}`);
+      return { id: m.id as string, mime: m.mime as string, size: m.size as number, name: m.name as string };
+    });
+  };
+
+  const sendMessage = (sender: UserRow | null, fromE164: string, toRaw: string, text: string, homeCountry: string, staffName?: string, mediaIds?: unknown,
+    opts: { replyTo?: number; auto?: boolean; rich?: unknown } = {}) => {
+    const rich = checkRich(opts.rich, homeCountry);
+    const media = checkMedia(mediaIds, sender?.id ?? null);
+    const body = text.trim();
+    if ((!body && !media.length && !rich) || body.length > 2000) throw new HttpError(400, 'Message must be 1-2000 characters (or include media / rich content)');
+    const dest = numbering.resolveDial(toRaw, homeCountry);
+    if (dest.kind === 'emergency') {
+      logBlocked(db, dest.code);
+      throw new HttpError(403, dest.message, { kind: 'emergency' });
+    }
+    if (dest.kind === 'invalid' || dest.kind === 'echo' || dest.kind === 'voicemail') throw new HttpError(400, 'Cannot text that number');
+    if (!taken(dest.e164)) throw new HttpError(404, 'The number you texted is not in service');
+    if (isBlockedBy(dest.e164, fromE164)) throw new HttpError(403, 'This number is not accepting your messages.');
+    const now = Date.now();
+    const replyTo = opts.replyTo && db.prepare('SELECT 1 FROM messages WHERE id = ? AND ((from_e164 = ? AND to_e164 = ?) OR (from_e164 = ? AND to_e164 = ?))')
+      .get(opts.replyTo, fromE164, dest.e164, dest.e164, fromE164) ? opts.replyTo : null;
+    const r = db.prepare('INSERT INTO messages (from_e164, to_e164, body, created_at, media, reply_to, auto, rich) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(fromE164, dest.e164, body, now, media.length ? JSON.stringify(media) : null, replyTo, opts.auto ? 1 : null, rich ? JSON.stringify(rich) : null);
+    const msg = {
+      id: Number(r.lastInsertRowid), from: fromE164, fromDisplay: numbering.display(fromE164),
+      fromName: staffName ? `${staffName} (Support)` : sender?.display_name ?? 'LocalPhone',
+      to: dest.e164, toDisplay: dest.display, body, createdAt: now, media, replyTo, auto: !!opts.auto, rich,
+    };
+    if (dest.kind === 'support') {
+      const ticket = features?.openTicket(fromE164);
+      emit({ type: 'support.message', recipientUserId: null, recipientLinked: [], data: { ...msg, senderUserId: sender?.id ?? null, ticketId: ticket?.id } });
+      // RCS-style business chat: greet new tickets with a card + quick replies.
+      if (ticket?.created && sender) {
+        try {
+          sendMessage(null, dest.e164, fromE164, '', homeCountry, 'Assistant', undefined, { auto: true, rich: {
+            card: { title: `Ticket #${ticket.id} opened`, description: 'Thanks! A LocalPhone staff member will reply here. Pick an option to help us:',
+              actions: [{ type: 'reply', label: 'Account help', value: 'Account help' }, { type: 'reply', label: 'Report abuse', value: 'Report abuse' },
+                { type: 'call', label: 'Call support', value: dest.e164 }] },
+            suggestions: ['Account help', 'Report abuse', 'Number problem', 'Something else'],
+          } });
+        } catch { /* best effort */ }
+      }
+    } else {
+      const owner = ownerOf(dest.e164);
+      if (owner?.user_id) {
+        emit({ type: 'message.new', recipientUserId: owner.user_id, recipientLinked: linkedOf(owner.user_id), data: msg });
+        features?.afterDirectMessage(msg, owner.user_id);
+      }
+    }
+    return { ...msg, support: dest.kind === 'support' };
+  };
+
+  const withMedia = (m: any) => ({ ...m, media: m.media ? JSON.parse(m.media) : [], reactions: m.reactions ? JSON.parse(m.reactions) : {},
+    rich: m.rich ? JSON.parse(m.rich) : null, status: m.read_at ? 'read' : m.delivered_at ? 'delivered' : 'sent' });
+
+  const checkRich = (raw: unknown, country: string) => validateRich(raw, {
+    isEmergency: (n) => numbering.resolveDial(n, country).kind === 'emergency',
+    isLocalNumber: (n) => ['internal', 'support', 'echo', 'voicemail'].includes(numbering.resolveDial(n, country).kind),
+  });
+
+  /** RCS-style receipts: tell the sender when a 1-to-1 message was delivered / read. */
+  const notifyStatus = (msgId: number, status: 'delivered' | 'read') => {
+    const m = db.prepare('SELECT id, from_e164, to_e164, delivered_at, read_at FROM messages WHERE id = ?').get(msgId) as any;
+    const o = m ? ownerOf(m.from_e164) : undefined;
+    if (o?.user_id) emit({ type: 'message.status', recipientUserId: o.user_id, recipientLinked: [], data: { id: m.id, to: m.to_e164, status, at: Date.now() } });
+  };
+  const markDelivered = (msgId: unknown) => {
+    if (typeof msgId !== 'number') return;
+    if (db.prepare('UPDATE messages SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL AND group_id IS NULL').run(Date.now(), msgId).changes) notifyStatus(msgId, 'delivered');
+  };
+
+  // ---- group texts ----
+  const groupMembers = (groupId: number) =>
+    (db.prepare('SELECT e164 FROM group_members WHERE group_id = ?').all(groupId) as { e164: string }[]).map((r) => r.e164);
+
+  const sendGroupMessage = (sender: UserRow, fromE164: string, groupId: number, text: string, mediaIds?: unknown, richRaw?: unknown) => {
+    const rich = checkRich(richRaw, sender.country);
+    const g = db.prepare('SELECT id, name FROM groups WHERE id = ?').get(groupId) as { id: number; name: string } | undefined;
+    const members = g ? groupMembers(g.id) : [];
+    if (!g || !members.includes(fromE164)) throw new HttpError(404, 'Group not found (or you are not in it)');
+    const media = checkMedia(mediaIds, sender.id);
+    const body = text.trim();
+    if ((!body && !media.length && !rich) || body.length > 2000) throw new HttpError(400, 'Message must be 1-2000 characters (or include media / rich content)');
+    const now = Date.now();
+    const r = db.prepare('INSERT INTO messages (from_e164, to_e164, body, created_at, media, group_id, rich) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(fromE164, `group:${g.id}`, body, now, media.length ? JSON.stringify(media) : null, g.id, rich ? JSON.stringify(rich) : null);
+    const msg = {
+      id: Number(r.lastInsertRowid), from: fromE164, fromDisplay: numbering.display(fromE164), fromName: sender.display_name,
+      to: `group:${g.id}`, toDisplay: g.name, groupId: g.id, groupName: g.name, body, createdAt: now, media, rich,
+    };
+    const notified = new Set<number>([sender.id]);
+    for (const m of members) {
+      const o = ownerOf(m);
+      if (!o?.user_id || notified.has(o.user_id) || isBlockedBy(m, fromE164)) continue;
+      notified.add(o.user_id);
+      emit({ type: 'message.new', recipientUserId: o.user_id, recipientLinked: linkedOf(o.user_id), data: msg });
+    }
+    return msg;
+  };
+
+  const createGroup = (owner: UserRow, name: string, numbersRaw: unknown) => {
+    if (!Array.isArray(numbersRaw) || numbersRaw.length < 1 || numbersRaw.length > 49) throw new HttpError(400, 'members: 1-49 numbers');
+    const mine = pickFrom(owner, undefined);
+    const members = new Set([mine]);
+    for (const raw of numbersRaw) {
+      const d = numbering.resolveDial(String(raw), owner.country);
+      if (d.kind === 'emergency') throw new HttpError(403, d.message, { kind: 'emergency' });
+      if (d.kind !== 'internal' || !ownerOf(d.e164)?.user_id) throw new HttpError(400, `${raw} is not a LocalPhone user number`);
+      members.add(d.e164);
+    }
+    const r = db.prepare('INSERT INTO groups (name, created_by, created_at) VALUES (?, ?, ?)').run(String(name || 'Group').slice(0, 64), owner.id, Date.now());
+    const gid = Number(r.lastInsertRowid);
+    for (const m of members) db.prepare('INSERT INTO group_members (group_id, e164) VALUES (?, ?)').run(gid, m);
+    return { id: gid, name: String(name || 'Group').slice(0, 64), members: [...members].map((e) => ({ e164: e, display: numbering.display(e) })) };
+  };
+
+  const myGroups = (u: UserRow) => {
+    const mine = userNumbers(u.id).map((n) => n.e164);
+    if (!mine.length) return [];
+    return (db.prepare(`SELECT DISTINCT g.id, g.name FROM groups g JOIN group_members m ON m.group_id = g.id WHERE m.e164 IN (${mine.map(() => '?').join(',')})`)
+      .all(...mine) as { id: number; name: string }[]).map((g) => ({ ...g, members: groupMembers(g.id).map((e) => ({ e164: e, display: numbering.display(e) })) }));
+  };
+
+  // ---- bridge helpers (bots acting for a linked platform user) ----
+  const requireService = (ctx: Ctx) => {
+    if (!ctx.service) throw new HttpError(401, 'Service key required');
+  };
+  const platformArgs = (b: any): LinkedAccount => {
+    const platform = String(b.platform ?? '').toLowerCase();
+    const platformUserId = String(b.platformUserId ?? '');
+    if (!PLATFORMS.test(platform) || !platformUserId || platformUserId.length > 255) throw new HttpError(400, 'platform + platformUserId required');
+    return { platform, platformUserId };
+  };
+  const linkedUser = (a: LinkedAccount) =>
+    db.prepare('SELECT u.* FROM linked_accounts l JOIN users u ON u.id = l.user_id WHERE l.platform = ? AND l.platform_user_id = ?')
+      .get(a.platform, a.platformUserId) as UserRow | undefined;
+  const requireLinked = (a: LinkedAccount) => {
+    const u = linkedUser(a);
+    if (!u) throw new HttpError(404, 'Not linked. Use /register or /link first.', { notLinked: true });
+    return u;
+  };
+  const pickFrom = (u: UserRow, from: unknown) => {
+    const mine = userNumbers(u.id);
+    const f = from ? mine.find((n) => n.e164 === from) : mine[0];
+    if (!f) throw new HttpError(400, 'You do not own that "from" number');
+    return f.e164;
+  };
+
+  const routes: [string, RegExp, Handler][] = [
+    ['GET', /^\/api\/health$/, () => ({ ok: true })],
+
+    ['GET', /^\/api\/plans$/, () => ({
+      defaultCountry: numbering.defaultCountry,
+      plans: [...numbering.plans.values()].map((p) => ({
+        country: p.country, name: p.name, countryCode: `+${p.countryCode}`,
+        ranges: p.ranges.map((r) => r.id),
+        support: numbering.display(`+${p.countryCode}${p.supportNsn}`), supportE164: `+${p.countryCode}${p.supportNsn}`,
+        echo: numbering.display(`+${p.countryCode}${p.echoNsn}`),
+        shortCodes: p.shortCodes,
+      })),
+      notice: 'LocalPhone is not a real phone service. No emergency calling.',
+    })],
+
+    ['POST', /^\/api\/register$/, ({ body }) => {
+      const username = String(body.username ?? '').trim();
+      const password = String(body.password ?? '');
+      if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) throw new HttpError(400, 'Username: 3-32 letters, numbers, _ . -');
+      if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
+      const country = countryOf(body.country, numbering.defaultCountry);
+      const displayName = String(body.displayName ?? username).slice(0, 64);
+      let userId = 0;
+      db.exec('BEGIN');
+      try {
+        const r = db.prepare('INSERT INTO users (username, display_name, pass_hash, country, created_at) VALUES (?, ?, ?, ?, ?)')
+          .run(username, displayName, hashPassword(password), country, Date.now());
+        userId = Number(r.lastInsertRowid);
+        assignRandom(userId, country, body.area ? String(body.area) : undefined, true);
+        db.exec('COMMIT');
+      } catch (e: any) {
+        db.exec('ROLLBACK');
+        if (String(e?.message).includes('UNIQUE')) throw new HttpError(409, 'Username taken');
+        throw e;
+      }
+      return { token: signToken(userId, config.secret), user: publicUser(bootstrapAdmin(getUser(userId)!)) };
+    }],
+
+    ['POST', /^\/api\/login$/, ({ body }) => {
+      const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(body.username ?? '')) as UserRow | undefined;
+      if (!u || !verifyPassword(String(body.password ?? ''), u.pass_hash)) throw new HttpError(401, 'Wrong username or password');
+      return { token: signToken(u.id, config.secret), user: publicUser(bootstrapAdmin(u)) };
+    }],
+
+    ['GET', /^\/api\/me$/, (ctx) => publicUser(requireUser(ctx))],
+
+    ['GET', /^\/api\/numbers\/suggest$/, (ctx) => {
+      const u = requireUser(ctx);
+      const country = countryOf(ctx.url.searchParams.get('country'), u.country);
+      const area = ctx.url.searchParams.get('area') ?? undefined;
+      return { numbers: numbering.suggest(taken, 5, country, area).map((e164) => ({ e164, display: numbering.display(e164) })) };
+    }],
+
+    ['POST', /^\/api\/numbers\/generate$/, (ctx) => {
+      const u = requireUser(ctx);
+      ensureCanAdd(u.id);
+      const e164 = assignRandom(u.id, countryOf(ctx.body.country, u.country), ctx.body.area ? String(ctx.body.area) : undefined);
+      return { e164, display: numbering.display(e164) };
+    }],
+
+    ['POST', /^\/api\/numbers\/claim$/, (ctx) => {
+      const u = requireUser(ctx);
+      ensureCanAdd(u.id);
+      const e164 = String(ctx.body.e164 ?? '');
+      if (!numbering.locate(e164)) throw new HttpError(400, 'Not a LocalPhone number');
+      if (numbering.isSystem(e164) || !numbering.assignable(numbering.locate(e164)!.plan.country).includes(e164)) {
+        throw new HttpError(403, 'That number is reserved');
+      }
+      if (!claimNumber(db, e164, u.id, false)) throw new HttpError(409, 'Number already taken');
+      return { e164, display: numbering.display(e164) };
+    }],
+
+    ['POST', /^\/api\/numbers\/release$/, (ctx) => {
+      const u = requireUser(ctx);
+      const r = db.prepare(`UPDATE numbers SET user_id = NULL, is_primary = 0, released_at = ? WHERE e164 = ? AND user_id = ? AND is_primary = 0`)
+        .run(Date.now(), String(ctx.body.e164 ?? ''), u.id);
+      if (r.changes !== 1) throw new HttpError(400, 'Not your number (or it is your primary number)');
+      return { released: true, reusableAfterDays: 30 };
+    }],
+
+    // Used by the app dialer, every bot adapter and (later) FreeSWITCH before connecting anything.
+    ['POST', /^\/api\/dial\/check$/, (ctx) => {
+      const u = ctx.userId !== null ? getUser(ctx.userId) : undefined;
+      const result = numbering.resolveDial(String(ctx.body.input ?? ''), u?.country ?? ctx.body.country);
+      if (result.kind === 'emergency') {
+        logBlocked(db, result.code);
+        return { ...result, openSystemDialer: true };
+      }
+      if (result.kind === 'internal') {
+        const row = db.prepare('SELECT n.e164, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ? AND n.user_id IS NOT NULL')
+          .get(result.e164) as { display_name: string } | undefined;
+        if (!row) return { kind: 'invalid', reason: 'not_in_service', message: 'The number you dialed is not in service.' };
+        return { ...result, name: row.display_name };
+      }
+      if (result.kind === 'invalid') return { ...result, message: 'Number not in the LocalPhone network.' };
+      return result;
+    }],
+
+    ['POST', /^\/api\/messages$/, (ctx) => {
+      const u = requireUser(ctx);
+      const b = ctx.body;
+      if (b.group !== undefined) return sendGroupMessage(u, pickFrom(u, b.from), Number(b.group), String(b.body ?? ''), b.media, b.rich);
+      return sendMessage(u, pickFrom(u, b.from), String(b.to ?? ''), String(b.body ?? ''), u.country, undefined, b.media, { replyTo: Number(b.replyTo) || undefined, rich: b.rich });
+    }],
+
+    ['POST', /^\/api\/push\/register$/, (ctx) => {
+      const u = requireUser(ctx);
+      const token = String(ctx.body.token ?? '');
+      if (token.length < 20 || token.length > 4096) throw new HttpError(400, 'Invalid push token');
+      push.register(u.id, token, String(ctx.body.platform ?? 'android').slice(0, 16));
+      return { registered: true, enabled: push.enabled };
+    }],
+    ['POST', /^\/api\/push\/unregister$/, (ctx) => {
+      requireUser(ctx);
+      push.unregister(String(ctx.body.token ?? ''));
+      return { ok: true };
+    }],
+
+    ['GET', /^\/api\/groups$/, (ctx) => ({ groups: myGroups(requireUser(ctx)) })],
+    ['POST', /^\/api\/groups$/, (ctx) => createGroup(requireUser(ctx), String(ctx.body.name ?? ''), ctx.body.members)],
+    ['POST', /^\/api\/groups\/(\d+)\/leave$/, (ctx) => {
+      const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
+      const r = db.prepare(`DELETE FROM group_members WHERE group_id = ? AND e164 IN (${mine.map(() => '?').join(',') || "''"})`).run(Number(ctx.params[0]), ...mine);
+      return { left: r.changes > 0 };
+    }],
+
+    ['POST', /^\/api\/messages\/(\d+)\/read$/, (ctx) => {
+      const u = requireUser(ctx);
+      const mine = userNumbers(u.id).map((n) => n.e164);
+      const ph = mine.map(() => '?').join(',') || "''";
+      const changed = db.prepare(`UPDATE messages SET read_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND read_at IS NULL AND to_e164 IN (${ph})`)
+        .run(Date.now(), Date.now(), Number(ctx.params[0]), ...mine).changes;
+      if (changed) notifyStatus(Number(ctx.params[0]), 'read');
+      return { ok: true };
+    }],
+
+    // App: get a code to type into a bot (/link 123456) to connect a Discord/Matrix/... account.
+    ['POST', /^\/api\/link\/code$/, (ctx) => {
+      const u = requireUser(ctx);
+      db.prepare('DELETE FROM link_codes WHERE user_id = ? OR expires_at < ?').run(u.id, Date.now());
+      const code = String(randomInt(100000, 1000000));
+      db.prepare('INSERT INTO link_codes (code, user_id, expires_at) VALUES (?, ?, ?)').run(code, u.id, Date.now() + 10 * 60 * 1000);
+      return { code, expiresInMinutes: 10 };
+    }],
+    ['GET', /^\/api\/linked$/, (ctx) => ({ linked: linkedOf(requireUser(ctx).id) })],
+
+    ['GET', /^\/api\/voicemail$/, (ctx) => {
+      const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
+      if (!mine.length) return { voicemails: [] };
+      const rows = db.prepare(`SELECT id, from_e164, to_e164, duration_s, transcript, created_at, heard_at FROM voicemails
+                               WHERE to_e164 IN (${mine.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 100`).all(...mine) as any[];
+      return { voicemails: rows.map((v) => ({ ...v, fromDisplay: numbering.display(v.from_e164) })) };
+    }],
+    ['POST', /^\/api\/voicemail\/(\d+)\/heard$/, (ctx) => {
+      const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
+      db.prepare(`UPDATE voicemails SET heard_at = COALESCE(heard_at, ?) WHERE id = ? AND to_e164 IN (${mine.map(() => '?').join(',') || "''"})`)
+        .run(Date.now(), Number(ctx.params[0]), ...mine);
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/voicemail\/(\d+)\/delete$/, (ctx) => {
+      const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
+      const v = db.prepare(`SELECT file FROM voicemails WHERE id = ? AND to_e164 IN (${mine.map(() => '?').join(',') || "''"})`).get(Number(ctx.params[0]), ...mine) as { file: string } | undefined;
+      if (!v) throw new HttpError(404, 'Voicemail not found');
+      db.prepare('DELETE FROM voicemails WHERE id = ?').run(Number(ctx.params[0]));
+      if (v.file) rm(v.file, { force: true }).catch(() => {});
+      return { deleted: true };
+    }],
+
+    // SIP login for the app / desk phone / ATA. Generating new credentials logs out old devices.
+    ['POST', /^\/api\/sip\/credentials$/, (ctx) => {
+      const u = requireUser(ctx);
+      const e164 = String(ctx.body.e164 ?? userNumbers(u.id)[0]?.e164 ?? '');
+      if (!userNumbers(u.id).some((n) => n.e164 === e164)) throw new HttpError(403, 'Not your number');
+      const username = sipUser(e164);
+      const password = newSipPassword();
+      const vmPin = String(randomInt(1000, 10000));
+      db.prepare(`INSERT INTO sip_accounts (e164, a1_hash, vm_pin, updated_at) VALUES (?, ?, ?, ?)
+                  ON CONFLICT(e164) DO UPDATE SET a1_hash = excluded.a1_hash, vm_pin = excluded.vm_pin, updated_at = excluded.updated_at`)
+        .run(e164, a1Hash(username, config.sipDomain, password), vmPin, Date.now());
+      return {
+        username, password, domain: config.sipDomain, wssUrl: config.sipWssUrl, voicemailPin: vmPin,
+        uri: `sip:${username}@${config.sipDomain}`,
+        iceServers: iceServersFor(username),
+        note: 'Save this password now: it is shown only once. Use the same login on all your devices.',
+      };
+    }],
+
+    // ---- Bridge API (service key) ----
+    ['POST', /^\/api\/bridge\/register$/, (ctx) => {
+      requireService(ctx);
+      const a = platformArgs(ctx.body);
+      const existing = linkedUser(a);
+      if (existing) return { user: publicUser(existing), created: false };
+      const country = countryOf(ctx.body.country, numbering.defaultCountry);
+      const username = `${a.platform}_${createHash('sha256').update(a.platformUserId).digest('hex').slice(0, 16)}`.slice(0, 32);
+      const displayName = String(ctx.body.displayName ?? username).slice(0, 64);
+      db.exec('BEGIN');
+      try {
+        const r = db.prepare('INSERT INTO users (username, display_name, pass_hash, country, created_at) VALUES (?, ?, ?, ?, ?)')
+          .run(username, displayName, `disabled$${randomBytes(8).toString('hex')}`, country, Date.now());
+        const uid = Number(r.lastInsertRowid);
+        db.prepare('INSERT INTO linked_accounts (user_id, platform, platform_user_id, created_at) VALUES (?, ?, ?, ?)').run(uid, a.platform, a.platformUserId, Date.now());
+        assignRandom(uid, country, ctx.body.area ? String(ctx.body.area) : undefined, true);
+        db.exec('COMMIT');
+        return { user: publicUser(getUser(uid)!), created: true };
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    }],
+    ['POST', /^\/api\/bridge\/link$/, (ctx) => {
+      requireService(ctx);
+      const a = platformArgs(ctx.body);
+      if (linkedUser(a)) throw new HttpError(409, 'This account is already linked. Use /unlink first.');
+      const row = db.prepare('SELECT user_id FROM link_codes WHERE code = ? AND expires_at > ?').get(String(ctx.body.code ?? ''), Date.now()) as { user_id: number } | undefined;
+      if (!row) throw new HttpError(400, 'Invalid or expired code. Get a new one in the app (Settings > Link account).');
+      db.prepare('DELETE FROM link_codes WHERE code = ?').run(String(ctx.body.code));
+      db.prepare('INSERT INTO linked_accounts (user_id, platform, platform_user_id, created_at) VALUES (?, ?, ?, ?)').run(row.user_id, a.platform, a.platformUserId, Date.now());
+      return { user: publicUser(getUser(row.user_id)!) };
+    }],
+    ['POST', /^\/api\/bridge\/unlink$/, (ctx) => {
+      requireService(ctx);
+      const a = platformArgs(ctx.body);
+      const r = db.prepare('DELETE FROM linked_accounts WHERE platform = ? AND platform_user_id = ?').run(a.platform, a.platformUserId);
+      return { unlinked: r.changes === 1 };
+    }],
+    ['POST', /^\/api\/bridge\/me$/, (ctx) => {
+      requireService(ctx);
+      return { user: publicUser(requireLinked(platformArgs(ctx.body))) };
+    }],
+    ['POST', /^\/api\/bridge\/messages$/, (ctx) => {
+      requireService(ctx);
+      const u = requireLinked(platformArgs(ctx.body));
+      const b = ctx.body;
+      if (b.group !== undefined) return sendGroupMessage(u, pickFrom(u, b.from), Number(b.group), String(b.body ?? ''), b.media, b.rich);
+      return sendMessage(u, pickFrom(u, b.from), String(b.to ?? ''), String(b.body ?? ''), u.country, undefined, b.media, { rich: b.rich });
+    }],
+    ['POST', /^\/api\/bridge\/groups$/, (ctx) => {
+      requireService(ctx);
+      const u = requireLinked(platformArgs(ctx.body));
+      return ctx.body.members ? createGroup(u, String(ctx.body.name ?? ''), ctx.body.members) : { groups: myGroups(u) };
+    }],
+    // Voice: who owns a number (for incoming calls to the Discord bot)?
+    ['POST', /^\/api\/bridge\/number-owner$/, (ctx) => {
+      requireService(ctx);
+      const o = ownerOf(String(ctx.body.e164 ?? ''));
+      if (!o?.user_id) throw new HttpError(404, 'Number not in service');
+      return { displayName: o.display_name, linked: linkedOf(o.user_id), serverLine: o.kind === 'server' ? o.label : null };
+    }],
+    ['POST', /^\/api\/bridge\/number-info$/, (ctx) => {
+      requireService(ctx);
+      const e164 = String(ctx.body.e164 ?? '');
+      const o = ownerOf(e164);
+      return { e164, display: numbering.display(e164), name: o?.kind === 'system' ? 'LocalPhone' : o?.display_name ?? undefined };
+    }],
+    ['POST', /^\/api\/bridge\/inbox$/, (ctx) => {
+      requireService(ctx);
+      const u = requireLinked(platformArgs(ctx.body));
+      const mine = userNumbers(u.id).map((n) => n.e164);
+      const ph = mine.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT * FROM messages WHERE to_e164 IN (${ph}) ORDER BY created_at DESC LIMIT ?`).all(...mine, Math.min(Number(ctx.body.limit ?? 10), 50));
+      return { messages: rows };
+    }],
+    ['POST', /^\/api\/bridge\/dial\/check$/, (ctx) => {
+      requireService(ctx);
+      const u = linkedUser(platformArgs(ctx.body));
+      const result = numbering.resolveDial(String(ctx.body.input ?? ''), u?.country);
+      if (result.kind === 'emergency') logBlocked(db, result.code);
+      return result;
+    }],
+    // Staff answer a support ticket from Discord/Matrix/...: message goes from the support line to the user.
+    ['POST', /^\/api\/bridge\/support\/reply$/, (ctx) => {
+      requireService(ctx);
+      const to = String(ctx.body.to ?? '');
+      const loc = numbering.locate(to);
+      if (!loc) throw new HttpError(400, 'Not a LocalPhone number');
+      const from = `+${loc.plan.countryCode}${loc.plan.supportNsn}`;
+      return sendMessage(null, from, to, String(ctx.body.body ?? ''), loc.plan.country, String(ctx.body.staffName ?? 'Staff').slice(0, 32), undefined, { rich: ctx.body.rich });
+    }],
+
+    ['GET', /^\/api\/messages$/, (ctx) => {
+      const u = requireUser(ctx);
+      const mine = userNumbers(u.id).map((n) => n.e164);
+      if (!mine.length) return { messages: [] };
+      const other = ctx.url.searchParams.get('with');
+      const ph = mine.map(() => '?').join(',');
+      const group = ctx.url.searchParams.get('group');
+      if (group) {
+        if (!groupMembers(Number(group)).some((m) => mine.includes(m))) throw new HttpError(404, 'Group not found');
+        return { messages: (db.prepare('SELECT * FROM messages WHERE group_id = ? ORDER BY created_at DESC LIMIT 200').all(Number(group)) as any[]).map(withMedia) };
+      }
+      const rows = other
+        ? db.prepare(`SELECT * FROM messages WHERE (from_e164 IN (${ph}) AND to_e164 = ?) OR (to_e164 IN (${ph}) AND from_e164 = ?) ORDER BY created_at DESC LIMIT 200`)
+            .all(...mine, other, ...mine, other)
+        : db.prepare(`SELECT * FROM messages WHERE from_e164 IN (${ph}) OR to_e164 IN (${ph}) ORDER BY created_at DESC LIMIT 200`)
+            .all(...mine, ...mine);
+      return { messages: (rows as any[]).map(withMedia) };
+    }],
+
+    ['GET', /^\/api\/blocks$/, (ctx) => {
+      const u = requireUser(ctx);
+      const rows = db.prepare('SELECT e164, created_at FROM blocked_numbers WHERE user_id = ? ORDER BY created_at DESC').all(u.id) as { e164: string }[];
+      return { blocked: rows.map((r) => ({ ...r, display: numbering.display(r.e164) })) };
+    }],
+    ['POST', /^\/api\/blocks$/, (ctx) => {
+      const u = requireUser(ctx);
+      const r = numbering.resolveDial(String(ctx.body.number ?? ''), u.country);
+      if (r.kind !== 'internal') throw new HttpError(400, r.kind === 'support' ? 'The support line cannot be blocked' : 'Not a LocalPhone user number');
+      db.prepare('INSERT OR IGNORE INTO blocked_numbers (user_id, e164, created_at) VALUES (?, ?, ?)').run(u.id, r.e164, Date.now());
+      return { blocked: r.e164, display: r.display };
+    }],
+    ['POST', /^\/api\/blocks\/remove$/, (ctx) => {
+      const u = requireUser(ctx);
+      const r = db.prepare('DELETE FROM blocked_numbers WHERE user_id = ? AND e164 = ?').run(u.id, String(ctx.body.e164 ?? ''));
+      return { removed: r.changes === 1 };
+    }],
+
+    // ---- Admin ----
+    ['POST', /^\/api\/admin\/role$/, (ctx) => {
+      requireAdmin(ctx);
+      const role = String(ctx.body.role ?? '');
+      if (!['user', 'staff', 'admin'].includes(role)) throw new HttpError(400, 'role must be user, staff or admin');
+      const r = db.prepare('UPDATE users SET role = ? WHERE username = ?').run(role, String(ctx.body.username ?? ''));
+      if (r.changes !== 1) throw new HttpError(404, 'User not found');
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/admin\/number\/reserve$/, (ctx) => {
+      requireAdmin(ctx);
+      const e164 = String(ctx.body.e164 ?? '');
+      if (!numbering.locate(e164) || numbering.isSystem(e164)) throw new HttpError(400, 'Not a reservable LocalPhone number');
+      const r = db.prepare(`INSERT INTO numbers (e164, kind, label, created_at) VALUES (?, 'reserved', ?, ?)
+                            ON CONFLICT(e164) DO UPDATE SET kind = 'reserved', label = excluded.label WHERE numbers.user_id IS NULL`)
+        .run(e164, String(ctx.body.label ?? 'Reserved').slice(0, 64), Date.now());
+      if (r.changes !== 1) throw new HttpError(409, 'Number is owned by a user; revoke it first');
+      return { reserved: e164 };
+    }],
+    ['POST', /^\/api\/admin\/number\/assign$/, (ctx) => {
+      requireAdmin(ctx);
+      const e164 = String(ctx.body.e164 ?? '');
+      const target = db.prepare('SELECT * FROM users WHERE username = ?').get(String(ctx.body.username ?? '')) as UserRow | undefined;
+      if (!target) throw new HttpError(404, 'User not found');
+      const loc = numbering.locate(e164);
+      if (!loc || !numbering.assignable(loc.plan.country).includes(e164)) throw new HttpError(400, 'Not an assignable number (system, or looks like an emergency number)');
+      const r = db.prepare(`INSERT INTO numbers (e164, user_id, kind, created_at) VALUES (?, ?, 'user', ?)
+                            ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL WHERE numbers.user_id IS NULL`)
+        .run(e164, target.id, Date.now());
+      if (r.changes !== 1) throw new HttpError(409, 'Number already owned');
+      return { assigned: e164, to: target.username };
+    }],
+    ['POST', /^\/api\/admin\/number\/revoke$/, (ctx) => {
+      requireAdmin(ctx);
+      const r = db.prepare("UPDATE numbers SET user_id = NULL, is_primary = 0, kind = 'user', released_at = ? WHERE e164 = ? AND kind IN ('user', 'reserved')")
+        .run(Date.now(), String(ctx.body.e164 ?? ''));
+      if (r.changes !== 1) throw new HttpError(404, 'Number not found (system lines cannot be revoked)');
+      return { revoked: String(ctx.body.e164) };
+    }],
+    ['GET', /^\/api\/admin\/blocked-attempts$/, (ctx) => {
+      requireAdmin(ctx);
+      return { attempts: db.prepare('SELECT * FROM blocked_attempts ORDER BY day DESC, count DESC LIMIT 200').all() };
+    }],
+    ['GET', /^\/api\/admin\/usage$/, (ctx) => {
+      requireAdmin(ctx);
+      return { usage: [...numbering.plans.keys()].map((c) => ({ country: c, ranges: numbering.usage(taken, c) })) };
+    }],
+  ];
+
+  features = createFeatures({
+    db, config, numbering, requireUser, requireAdmin, requireService, platformArgs, requireLinked, userNumbers, ownerOf, getUser, emit,
+    sendMessage, sendGroupMessage, pickFrom, groupMembers, assignRandom, taken,
+  });
+  routes.push(...(features.routes as Route[]));
+  let esl: EslHandle | null = null;
+  const integrations = createIntegrations({
+    db, config, numbering, requireUser, userNumbers, ownerOf, settingsFor: features.settingsFor,
+    onEvent: (fn) => bus.on('event', fn), esl: () => esl,
+  });
+  routes.push(...(integrations.routes as Route[]));
+  const scheduler = setInterval(() => features!.processScheduled(), 15_000);
+  scheduler.unref();
+
+  // ---- FreeSWITCH (mod_xml_curl) ----
+  const logCall = (from: string, to: string, result: string) =>
+    db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result);
+  const fsXml = (p: URLSearchParams): string => {
+    const section = p.get('section');
+    if (section === 'dialplan') {
+      return dialplanXml(p, {
+        numbering,
+        inService: (e) => !!ownerOf(e)?.user_id || ownerOf(e)?.kind === 'system',
+        isBlocked: isBlockedBy,
+        settingsOf: (e164) => {
+          const o = ownerOf(e164);
+          if (!o?.user_id) return null;
+          const st = features!.settingsFor(o.user_id);
+          return { dnd: isDnd(st), allowFavorites: st.dndAllowFavorites, forwardTo: st.forwardTo, ringSeconds: st.ringSeconds, record: st.recordCalls };
+        },
+        isFavorite: (callee, caller) => {
+          const o = ownerOf(callee);
+          return !!o?.user_id && !!db.prepare('SELECT 1 FROM contacts WHERE user_id = ? AND e164 = ? AND favorite = 1').get(o.user_id, caller);
+        },
+        onRing: (callee, caller) => {
+          const o = ownerOf(callee);
+          if (!o?.user_id) return;
+          const name = caller ? ownerOf(caller)?.display_name ?? null : null;
+          emit({ type: 'call.incoming', recipientUserId: o.user_id, recipientLinked: [],
+            data: { from: caller ?? '', fromDisplay: caller ? numbering.display(caller) : 'Unknown', fromName: name ?? '', to: callee, createdAt: Date.now() } });
+        },
+        serverLine: (e164) => {
+          const o = ownerOf(e164);
+          return o?.kind === 'server' ? o.label : null;
+        },
+        trustedIps: config.botIps ?? [],
+        botTarget: (e164) => {
+          if (!config.botSip) return null;
+          const o = ownerOf(e164);
+          return o?.user_id && linkedOf(o.user_id).some((l) => l.platform === 'discord') ? config.botSip : null;
+        },
+        logBlocked: (c) => logBlocked(db, c),
+        logCall,
+        supportTargets: () => (db.prepare(
+          `SELECT n.e164 FROM users u JOIN numbers n ON n.user_id = u.id AND n.is_primary = 1 JOIN sip_accounts s ON s.e164 = n.e164
+           WHERE u.role IN ('staff', 'admin')`).all() as { e164: string }[]).map((r) => r.e164),
+      });
+    }
+    if (section === 'directory') {
+      const user = p.get('user') ?? '';
+      const e164 = e164FromSip(user);
+      if (!e164 || !numbering.locate(e164)) return NOT_FOUND_XML;
+      const owner = ownerOf(e164);
+      if (!owner || (!owner.user_id && owner.kind !== 'system')) return NOT_FOUND_XML;
+      const sip = db.prepare('SELECT a1_hash, vm_pin FROM sip_accounts WHERE e164 = ?').get(e164) as { a1_hash: string; vm_pin: string } | undefined;
+      // Numbers without SIP login (Discord-only users, system lines) still get a mailbox; nobody can log in as them.
+      const a1 = sip?.a1_hash ?? randomBytes(16).toString('hex');
+      return directoryXml(config.sipDomain, user, a1, owner.display_name ?? 'LocalPhone', sip?.vm_pin ?? String(randomInt(100000, 1000000)));
+    }
+    return NOT_FOUND_XML;
+  };
+
+  const limiter = new RateLimiter();
+  const rateRule = (path: string, method: string): { name: string; perMinute: number; by: 'ip' | 'user' } | null => {
+    if (method !== 'POST') return null;
+    if (path === '/api/register' || path === '/api/login') return { name: 'auth', perMinute: config.authPerMinute ?? 10, by: 'ip' };
+    if (path === '/api/bridge/register') return { name: 'auth', perMinute: 10, by: 'user' };
+    if (path === '/api/messages' || path === '/api/bridge/messages') return { name: 'msg', perMinute: 30, by: 'user' };
+    if (path.endsWith('/dial/check')) return { name: 'dial', perMinute: 60, by: 'user' };
+    if (path === '/api/link/code' || path === '/api/bridge/link' || path === '/api/sip/credentials') return { name: 'link', perMinute: 5, by: 'user' };
+    return null;
+  };
+
+  const serviceKeyBuf = Buffer.from(config.serviceKey);
+  const isService = (req: IncomingMessage) => {
+    const k = req.headers['x-service-key'];
+    if (!config.serviceKey || typeof k !== 'string') return false;
+    const kb = Buffer.from(k);
+    return kb.length === serviceKeyBuf.length && timingSafeEqual(kb, serviceKeyBuf);
+  };
+
+  /** Server-Sent Events stream. Apps get their own events; bridges get everything for their platform. */
+  const openStream = (req: IncomingMessage, res: ServerResponse, filter: (ev: LpEvent) => boolean) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.write(': connected\n\n');
+    const onEvent = (ev: LpEvent) => {
+      if (!filter(ev)) return;
+      res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+      // Reached a live app or bot connection = delivered (RCS-style receipt). Bridges only count if a linked account exists.
+      if (ev.type === 'message.new' && !ev.data.groupId && (ev.recipientUserId !== null)) markDelivered(ev.data.id);
+    };
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    bus.on('event', onEvent);
+    req.on('close', () => {
+      clearInterval(ping);
+      bus.off('event', onEvent);
+    });
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const auth = req.headers.authorization;
+      const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('token');
+      const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : verifyToken(bearer, config.secret)) : null;
+      // Web client (static files from server/web)
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/app.js')) {
+        const file = url.pathname === '/' ? 'index.html' : 'app.js';
+        const body = await readFile(new URL(`../web/${file}`, import.meta.url));
+        res.writeHead(200, {
+          'content-type': file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+          'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self'; frame-ancestors 'none'",
+          'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-cache',
+        });
+        return res.end(body);
+      }
+      if (url.pathname === '/oauth/authorize') {
+        if (!limiter.take(`oauth:${req.socket.remoteAddress}`, 10)) throw new HttpError(429, 'Too many attempts');
+        const body = req.method === 'POST' ? await readJson(req) : null;
+        if (await integrations.handleRaw(req.method ?? 'GET', url, body, res)) return;
+      }
+      const service = isService(req);
+
+      if (req.method === 'GET' && url.pathname === '/api/events') {
+        if (userId === null) throw new HttpError(401, 'Login required');
+        return openStream(req, res, (ev) => ev.recipientUserId === userId);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/bridge/events') {
+        if (!service) throw new HttpError(401, 'Service key required');
+        const platform = url.searchParams.get('platform');
+        return openStream(req, res, (ev) =>
+          !platform || ev.type === 'support.message' || ev.recipientLinked.some((l) => l.platform === platform));
+      }
+
+      const audio = req.method === 'GET' ? /^\/api\/voicemail\/(\d+)\/audio$/.exec(url.pathname) : null;
+      if (audio) {
+        // Owner (app token) or a service (bridge sending the audio to Discord etc.)
+        if (userId === null && !service) throw new HttpError(401, 'Login required');
+        const v = db.prepare('SELECT file, to_e164 FROM voicemails WHERE id = ?').get(Number(audio[1])) as { file: string; to_e164: string } | undefined;
+        if (!v || !v.file || (!service && ownerOf(v.to_e164)?.user_id !== userId)) throw new HttpError(404, 'Voicemail not found');
+        const info = await stat(v.file).catch(() => null);
+        if (!info) throw new HttpError(404, 'Audio file missing');
+        res.writeHead(200, { 'content-type': v.file.endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav', 'content-length': info.size });
+        return createReadStream(v.file).pipe(res);
+      }
+
+      // ---- MMS media: raw upload (Content-Type = file type) / download ----
+      if (req.method === 'POST' && url.pathname === '/api/media') {
+        let ownerId = userId;
+        if (ownerId === null && service) {
+          const a = platformArgs({ platform: url.searchParams.get('platform'), platformUserId: url.searchParams.get('platformUserId') });
+          ownerId = requireLinked(a).id;
+        }
+        if (ownerId === null) throw new HttpError(401, 'Login required');
+        if (!limiter.take(`media:${ownerId}`, 20)) throw new HttpError(429, 'Too many uploads, slow down');
+        const mime = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        if (!MEDIA_TYPES.some((t) => (t.endsWith('/') ? mime.startsWith(t) : mime === t))) throw new HttpError(415, 'Only images, video, audio, PDF and text files');
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const c of req) {
+          size += (c as Buffer).length;
+          if (size > MAX_MEDIA) throw new HttpError(413, `Max ${MAX_MEDIA / 1024 / 1024} MB`);
+          chunks.push(c as Buffer);
+        }
+        if (!size) throw new HttpError(400, 'Empty file');
+        const id = randomBytes(16).toString('hex');
+        const name = (url.searchParams.get('name') ?? 'file').replace(/[^\w.\- ]/g, '_').slice(0, 100);
+        await mkdir(config.mediaDir, { recursive: true });
+        const path = join(config.mediaDir, id);
+        await writeFile(path, Buffer.concat(chunks));
+        db.prepare('INSERT INTO media (id, owner_user_id, mime, size, name, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, ownerId, mime, size, name, path, Date.now());
+        return send(res, 200, { id, mime, size, name });
+      }
+      const mediaGet = req.method === 'GET' ? /^\/api\/media\/([a-f0-9]{32})$/.exec(url.pathname) : null;
+      if (mediaGet) {
+        if (userId === null && !service) throw new HttpError(401, 'Login required');
+        const m = db.prepare('SELECT * FROM media WHERE id = ?').get(mediaGet[1]!) as any;
+        if (!m) throw new HttpError(404, 'Not found');
+        res.writeHead(200, {
+          'content-type': m.mime, 'content-length': m.size, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
+          'content-disposition': `${m.mime.startsWith('image/') || m.mime.startsWith('video/') || m.mime.startsWith('audio/') ? 'inline' : 'attachment'}; filename="${m.name}"`,
+        });
+        return createReadStream(m.path).pipe(res);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/fs/xml') {
+        const basic = auth?.startsWith('Basic ') ? Buffer.from(auth.slice(6), 'base64').toString().split(':').slice(1).join(':') : '';
+        const okKey = service || (!!config.serviceKey && basic.length === serviceKeyBuf.length && timingSafeEqual(Buffer.from(basic), serviceKeyBuf));
+        if (!okKey) throw new HttpError(401, 'Service key required');
+        const p = await readJson(req);
+        res.writeHead(200, { 'content-type': 'text/xml; charset=utf-8' });
+        return res.end(fsXml(p instanceof URLSearchParams ? p : new URLSearchParams(p)));
+      }
+
+      let match: RegExpExecArray | null = null;
+      const route = routes.find(([m, re]) => m === req.method && (match = re.exec(url.pathname)));
+      if (!route) throw new HttpError(404, 'Not found');
+      const body = await readJson(req);
+      const limit = rateRule(url.pathname, req.method ?? '');
+      if (limit) {
+        const who = limit.by === 'ip' ? req.socket.remoteAddress ?? '?'
+          : service ? `svc:${body?.platform}:${body?.platformUserId}` : `u:${userId ?? req.socket.remoteAddress}`;
+        if (!limiter.take(`${limit.name}:${who}`, limit.perMinute)) throw new HttpError(429, 'Slow down - too many requests. Try again in a minute.');
+      }
+      const out = await route[2]({ req, url, params: (match as RegExpExecArray | null)?.slice(1) ?? [], body, userId, service });
+      send(res, 200, out);
+    } catch (e: any) {
+      if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra });
+      console.error(e);
+      send(res, 500, { error: 'Server error' });
+    }
+  });
+
+  /** Events from FreeSWITCH's event socket (see esl.ts). */
+  const handleFsEvent = (ev: Record<string, string>) => {
+    if (ev['Event-Subclass'] === 'vm::maintenance' && ev['VM-Action'] === 'leave-message') {
+      const to = e164FromSip(ev['VM-User'] ?? '');
+      if (!to) return;
+      const fromRaw = ev['VM-Caller-ID-Number'] ?? '';
+      const from = e164FromSip(fromRaw) ?? fromRaw;
+      const r = db.prepare('INSERT INTO voicemails (from_e164, to_e164, file, duration_s, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(from, to, ev['VM-File-Path'] ?? '', Number(ev['VM-Message-Len'] ?? 0), Date.now());
+      const id = Number(r.lastInsertRowid);
+      const data = { id, from, fromDisplay: numbering.display(from), to, toDisplay: numbering.display(to), durationS: Number(ev['VM-Message-Len'] ?? 0), createdAt: Date.now() };
+      const owner = ownerOf(to);
+      const notify = (transcript: string | null) => {
+        if (transcript) db.prepare('UPDATE voicemails SET transcript = ? WHERE id = ?').run(transcript, id);
+        const full = { ...data, transcript };
+        if (owner?.kind === 'system') {
+          emit({ type: 'support.message', recipientUserId: null, recipientLinked: [], data: {
+            ...full, fromName: 'Voicemail', body: `📼 Support voicemail (${data.durationS}s) from ${data.fromDisplay}${transcript ? `:\n"${transcript}"` : ''}` } });
+        } else if (owner?.user_id) {
+          emit({ type: 'voicemail.new', recipientUserId: owner.user_id, recipientLinked: linkedOf(owner.user_id), data: full });
+        }
+      };
+      const file = ev['VM-File-Path'];
+      if (config.whisperCmd && file) void transcribe(config.whisperCmd, file).then(notify);
+      else notify(null);
+      return;
+    }
+    if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && ev['variable_lp_to'] && !ev['variable_last_bridge_to']) {
+      // Caller side of a call that never connected = missed call for the callee.
+      const to = ev['variable_lp_to'];
+      const from = ev['variable_lp_from'] || 'unknown';
+      const owner = ownerOf(to);
+      if (owner?.user_id) {
+        emit({ type: 'call.missed', recipientUserId: owner.user_id, recipientLinked: linkedOf(owner.user_id), data: { from, fromDisplay: numbering.display(from), to, createdAt: Date.now() } });
+      }
+    }
+  };
+
+  server.on('close', () => clearInterval(scheduler));
+  return { server, db, numbering, emit, handleFsEvent, features: features!, setEsl: (h: EslHandle) => { esl = h; } };
+}

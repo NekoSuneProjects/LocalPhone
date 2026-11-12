@@ -1,0 +1,26 @@
+# HTTPS for everything with automatic Let's Encrypt certificates.
+#   API + app events:      https://phone.example.org/api/...
+#   App calls (WebRTC):    wss://phone.example.org/sip   -> FreeSWITCH ws-binding :5066 (plain WS, TLS ends here)
+#   Bot relay (optional):  https://phone.example.org/relay/... -> bridge relay :8790
+# App setting: LOCALPHONE_SIP_WSS_URL=wss://phone.example.org/sip
+{$LOCALPHONE_DOMAIN} {
+	encode gzip
+	handle /sip* {
+		reverse_proxy 127.0.0.1:5066
+	}
+	handle /relay/* {
+		reverse_proxy 127.0.0.1:8790 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8787 {
+			flush_interval -1   # keep Server-Sent Events streaming
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}

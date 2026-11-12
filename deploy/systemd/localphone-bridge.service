@@ -1,0 +1,21 @@
+[Unit]
+Description=LocalPhone bot bridge (Discord, Matrix, Stoat, GameVox, relay)
+After=network-online.target localphone-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=localphone
+WorkingDirectory=/opt/localphone/bridge
+ExecStart=/usr/bin/node src/main.ts
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/localphone/bridge/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

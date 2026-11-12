@@ -1,0 +1,23 @@
+[Unit]
+Description=LocalPhone server (API, numbering, FreeSWITCH routing)
+After=network-online.target freeswitch.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=localphone
+WorkingDirectory=/opt/localphone/server
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/main.ts
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=3
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/localphone/server/data
+ReadOnlyPaths=/var/lib/freeswitch/storage
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

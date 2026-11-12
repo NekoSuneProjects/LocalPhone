@@ -1,0 +1,419 @@
+import 'dart:async';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:mime/mime.dart';
+import '../api.dart';
+import 'emergency.dart';
+import 'rich.dart';
+
+class MessagesScreen extends StatefulWidget {
+  final Api api;
+  const MessagesScreen({super.key, required this.api});
+  @override
+  State<MessagesScreen> createState() => MessagesScreenState();
+}
+
+class MessagesScreenState extends State<MessagesScreen> {
+  List<Map<String, dynamic>> _all = [];
+  List<Map<String, dynamic>> _groups = [];
+  final _live = StreamController<Map<String, dynamic>>.broadcast();
+
+  @override
+  void initState() {
+    super.initState();
+    reload();
+  }
+
+  @override
+  void dispose() {
+    _live.close();
+    super.dispose();
+  }
+
+  /// typing / message.updated events from HomeScreen, forwarded to the open conversation.
+  void onLiveEvent(Map<String, dynamic> ev) => _live.add(ev);
+
+  Future<void> reload() async {
+    try {
+      final m = await widget.api.messages();
+      final g = await widget.api.groups();
+      if (mounted) setState(() { _all = m; _groups = g; });
+    } catch (_) {}
+  }
+
+  Set<String> get _mine => (widget.api.me?.numbers ?? []).map((n) => n.e164).toSet();
+
+  @override
+  Widget build(BuildContext context) {
+    final threads = <String, Map<String, dynamic>>{};
+    for (final m in _all) {
+      final key = m['group_id'] != null
+          ? 'group:${m['group_id']}'
+          : (_mine.contains(m['from_e164']) ? m['to_e164'] as String : m['from_e164'] as String);
+      threads.putIfAbsent(key, () => m);
+    }
+    for (final g in _groups) {
+      threads.putIfAbsent('group:${g['id']}', () => {'body': '${(g['members'] as List).length} members', 'group_id': g['id']});
+    }
+    String title(String key) {
+      if (!key.startsWith('group:')) return key;
+      final id = int.parse(key.substring(6));
+      return '👥 ${_groups.where((g) => g['id'] == id).firstOrNull?['name'] ?? 'Group'}';
+    }
+
+    return Scaffold(
+      body: RefreshIndicator(
+        onRefresh: reload,
+        child: ListView(children: [
+          ListTile(leading: const Icon(Icons.search), title: const Text('Search messages'), onTap: _search),
+          if (threads.isEmpty) const Padding(padding: EdgeInsets.all(48), child: Center(child: Text('No messages yet'))),
+          for (final e in threads.entries)
+            ListTile(
+              leading: CircleAvatar(child: Icon(e.key.startsWith('group:') ? Icons.group : Icons.person)),
+              title: Text(title(e.key)),
+              subtitle: Text(
+                  (e.value['deleted_at'] != null ? '(deleted)' : (e.value['body'] as String?)?.isNotEmpty == true ? e.value['body'] : '📎 Attachment'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: e.value['read_at'] == null && e.value['from_e164'] != null && !_mine.contains(e.value['from_e164']) ? const Icon(Icons.circle, size: 10) : null,
+              onTap: () => _open(e.key, title(e.key)),
+              onLongPress: () => _threadMenu(e.key),
+            ),
+        ]),
+      ),
+      floatingActionButton: Column(mainAxisSize: MainAxisSize.min, children: [
+        FloatingActionButton.small(heroTag: 'grp', onPressed: _newGroup, child: const Icon(Icons.group_add)),
+        const SizedBox(height: 8),
+        FloatingActionButton(heroTag: 'msg', onPressed: _newMessage, child: const Icon(Icons.edit)),
+      ]),
+    );
+  }
+
+  Future<void> _threadMenu(String peer) async {
+    final a = await showModalBottomSheet<String>(context: context, builder: (_) => Column(mainAxisSize: MainAxisSize.min, children: [
+      ListTile(leading: const Icon(Icons.push_pin), title: const Text('Pin'), onTap: () => Navigator.pop(context, 'pin')),
+      ListTile(leading: const Icon(Icons.notifications_off), title: const Text('Mute for 8 hours'), onTap: () => Navigator.pop(context, 'mute')),
+      ListTile(leading: const Icon(Icons.archive), title: const Text('Archive'), onTap: () => Navigator.pop(context, 'archive')),
+    ]));
+    if (a == 'pin') await widget.api.threadSettings(peer, pinned: true);
+    if (a == 'mute') await widget.api.threadSettings(peer, mutedUntil: DateTime.now().add(const Duration(hours: 8)).millisecondsSinceEpoch);
+    if (a == 'archive') await widget.api.threadSettings(peer, archived: true);
+  }
+
+  Future<void> _open(String key, String title) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => ConversationScreen(
+      api: widget.api, other: key.startsWith('group:') ? null : key,
+      groupId: key.startsWith('group:') ? int.parse(key.substring(6)) : null, title: title, live: _live.stream)));
+    reload();
+  }
+
+  Future<void> _search() async {
+    final c = TextEditingController();
+    final q = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Search'), content: TextField(controller: c, autofocus: true),
+      actions: [FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Search'))]));
+    if (q == null || q.trim().length < 2) return;
+    final res = await widget.api.search(q.trim());
+    if (!mounted) return;
+    showModalBottomSheet(context: context, builder: (_) => ListView(children: [
+      for (final m in res) ListTile(title: Text(m['body']), subtitle: Text(m['from_e164'])),
+      if (res.isEmpty) const ListTile(title: Text('No results')),
+    ]));
+  }
+
+  Future<void> _newGroup() async {
+    final name = TextEditingController();
+    final members = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('New group'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Group name')),
+        TextField(controller: members, decoration: const InputDecoration(labelText: 'Numbers (comma separated)')),
+      ]),
+      actions: [FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create'))]));
+    if (ok != true) return;
+    try {
+      final g = await widget.api.createGroup(name.text, members.text.split(RegExp(r'[,\n]')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList());
+      await reload();
+      if (mounted) _open('group:${g['id']}', '👥 ${g['name']}');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isEmergency) { showEmergencyDialog(context, members.text, e.message); } else { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message))); }
+    }
+  }
+
+  Future<void> _newMessage() async {
+    final c = TextEditingController();
+    final to = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New message'),
+        content: TextField(controller: c, autofocus: true, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Number (or 611 for support)')),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Next'))],
+      ),
+    );
+    if (to == null || to.trim().isEmpty || !mounted) return;
+    final r = await widget.api.dialCheck(to);
+    if (!mounted) return;
+    if (r.kind == 'emergency') return showEmergencyDialog(context, to, r.message ?? '');
+    if (r.e164 == null || r.kind == 'invalid') {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.message ?? 'Not a LocalPhone number')));
+      return;
+    }
+    _open(r.e164!, r.display ?? r.e164!);
+  }
+}
+
+class ConversationScreen extends StatefulWidget {
+  final Api api;
+  final String? other;
+  final int? groupId;
+  final String? title;
+  final Stream<Map<String, dynamic>>? live;
+  const ConversationScreen({super.key, required this.api, this.other, this.groupId, this.title, this.live});
+  @override
+  State<ConversationScreen> createState() => _ConversationScreenState();
+}
+
+class _ConversationScreenState extends State<ConversationScreen> {
+  final _input = TextEditingController();
+  List<Map<String, dynamic>> _msgs = [];
+  StreamSubscription? _sub;
+  Timer? _poll;
+  bool _otherTyping = false;
+  Timer? _typingOff;
+  DateTime _lastTypingSent = DateTime(2000);
+  Map<String, dynamic>? _replyTo;
+  final List<Map<String, String>> _attachments = []; // {id, name}
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _poll = Timer.periodic(const Duration(seconds: 10), (_) => _load());
+    _sub = widget.live?.listen((ev) {
+      final d = ev['data'] as Map<String, dynamic>;
+      if (ev['type'] == 'typing' && (d['from'] == widget.other || (widget.groupId != null && d['group'] == widget.groupId))) {
+        setState(() => _otherTyping = true);
+        _typingOff?.cancel();
+        _typingOff = Timer(const Duration(seconds: 4), () { if (mounted) setState(() => _otherTyping = false); });
+      }
+      if (ev['type'] == 'message.updated' || ev['type'] == 'message.status') _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _poll?.cancel();
+    _typingOff?.cancel();
+    super.dispose();
+  }
+
+  Set<String> get _mine => (widget.api.me?.numbers ?? []).map((n) => n.e164).toSet();
+
+  Future<void> _load() async {
+    final m = widget.groupId != null ? await widget.api.groupMessages(widget.groupId!) : await widget.api.messages(withNumber: widget.other);
+    if (!mounted) return;
+    setState(() => _msgs = m);
+    for (final x in m.where((x) => x['read_at'] == null && !_mine.contains(x['from_e164']) && x['group_id'] == null).take(20)) {
+      widget.api.markRead(x['id']).catchError((_) {});
+    }
+  }
+
+  void _onTyping(String _) {
+    if (widget.other == null) return;
+    if (DateTime.now().difference(_lastTypingSent).inSeconds < 3) return;
+    _lastTypingSent = DateTime.now();
+    widget.api.typing(widget.other!).catchError((_) {});
+  }
+
+  final _recorder = VoiceRecorder();
+  bool _recording = false;
+
+  /// Send RCS-style content (location, voice note, quick reply).
+  Future<void> _sendRich(String body, {List<String>? media, Map<String, dynamic>? rich}) async {
+    try {
+      if (widget.groupId != null) {
+        await widget.api.sendGroupRich(widget.groupId!, body, media: media, rich: rich);
+      } else {
+        await widget.api.sendTextWith(widget.other!, body, media: media, rich: rich);
+      }
+      _load();
+    } on ApiException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _shareLocation() async {
+    final pos = await currentPosition();
+    if (pos == null) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location is off or not allowed.')));
+      return;
+    }
+    await _sendRich('', rich: {'location': {'lat': pos.latitude, 'lng': pos.longitude, 'label': 'My location'}});
+  }
+
+  Future<void> _toggleVoice() async {
+    if (!_recording) {
+      if (await _recorder.start()) setState(() => _recording = true);
+      return;
+    }
+    setState(() => _recording = false);
+    final res = await _recorder.stop();
+    if (res == null) return;
+    final (bytes, mime, secs) = res;
+    final id = await widget.api.uploadMedia(bytes, mime, 'voice-note.m4a');
+    await _sendRich('', media: [id], rich: {'voiceNote': {'durationS': secs}});
+  }
+
+  Future<void> _attach() async {
+    final res = await FilePicker.platform.pickFiles(withData: true);
+    final f = res?.files.firstOrNull;
+    if (f == null || f.bytes == null) return;
+    final mime = lookupMimeType(f.name, headerBytes: f.bytes!.take(32).toList()) ?? 'application/octet-stream';
+    try {
+      final id = await widget.api.uploadMedia(f.bytes!, mime, f.name);
+      setState(() => _attachments.add({'id': id, 'name': f.name}));
+    } on ApiException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  Future<void> _send({DateTime? at}) async {
+    final text = _input.text.trim();
+    if (text.isEmpty && _attachments.isEmpty) return;
+    try {
+      final media = _attachments.isEmpty ? null : _attachments.map((a) => a['id']!).toList();
+      if (at != null && widget.other != null) {
+        await widget.api.schedule(widget.other!, text, at);
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Scheduled for $at')));
+      } else if (widget.groupId != null) {
+        await widget.api.sendGroupText(widget.groupId!, text, media: media);
+      } else {
+        await widget.api.sendTextWith(widget.other!, text, media: media, replyTo: _replyTo?['id']);
+      }
+      _input.clear();
+      setState(() { _attachments.clear(); _replyTo = null; });
+      _load();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isEmergency) {
+        showEmergencyDialog(context, widget.other ?? '', e.message);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
+  Future<void> _scheduleSend() async {
+    final date = await showDatePicker(context: context, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 365)), initialDate: DateTime.now());
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(DateTime.now().add(const Duration(minutes: 5))));
+    if (time == null) return;
+    await _send(at: DateTime(date.year, date.month, date.day, time.hour, time.minute));
+  }
+
+  Future<void> _messageMenu(Map<String, dynamic> m, bool out) async {
+    final a = await showModalBottomSheet<String>(context: context, builder: (_) => Column(mainAxisSize: MainAxisSize.min, children: [
+      Padding(padding: const EdgeInsets.all(8), child: Wrap(spacing: 8, children: [
+        for (final e in ['👍', '❤️', '😂', '😮', '😢', '🙏'])
+          ActionChip(label: Text(e, style: const TextStyle(fontSize: 20)), onPressed: () => Navigator.pop(context, 'react:$e')),
+      ])),
+      if (widget.groupId == null) ListTile(leading: const Icon(Icons.reply), title: const Text('Reply'), onTap: () => Navigator.pop(context, 'reply')),
+      if (out) ListTile(leading: const Icon(Icons.edit), title: const Text('Edit (15 min)'), onTap: () => Navigator.pop(context, 'edit')),
+      if (out) ListTile(leading: const Icon(Icons.delete), title: const Text('Delete'), onTap: () => Navigator.pop(context, 'delete')),
+    ]));
+    if (a == null) return;
+    try {
+      if (a.startsWith('react:')) await widget.api.react(m['id'], a.substring(6));
+      if (a == 'reply') setState(() => _replyTo = m);
+      if (a == 'delete') await widget.api.deleteMessage(m['id']);
+      if (a == 'edit' && mounted) {
+        final c = TextEditingController(text: m['body']);
+        final body = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(content: TextField(controller: c),
+            actions: [FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save'))]));
+        if (body != null) await widget.api.editMessage(m['id'], body);
+      }
+      _load();
+    } on ApiException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title ?? widget.other ?? 'Messages'), bottom: _otherTyping
+          ? const PreferredSize(preferredSize: Size.fromHeight(16), child: Text('typing…', style: TextStyle(fontStyle: FontStyle.italic)))
+          : null),
+      body: Column(children: [
+        Expanded(
+          child: ListView.builder(
+            reverse: true,
+            itemCount: _msgs.length,
+            itemBuilder: (_, i) {
+              final m = _msgs[i];
+              final out = _mine.contains(m['from_e164']);
+              final media = (m['media'] as List? ?? []).cast<Map<String, dynamic>>();
+              final reactions = m['reactions'] is String ? <String, dynamic>{} : (m['reactions'] as Map<String, dynamic>? ?? {});
+              final replied = m['reply_to'] == null ? null : _msgs.where((x) => x['id'] == m['reply_to']).firstOrNull;
+              return Align(
+                alignment: out ? Alignment.centerRight : Alignment.centerLeft,
+                child: GestureDetector(
+                  onLongPress: m['deleted_at'] == null ? () => _messageMenu(m, out) : null,
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    padding: const EdgeInsets.all(12),
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    decoration: BoxDecoration(color: out ? scheme.primaryContainer : scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(16)),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      if (widget.groupId != null && !out) Text(m['from_e164'], style: Theme.of(context).textTheme.labelSmall),
+                      if (replied != null) Text('↩ ${replied['body']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+                      for (final a in media)
+                        (a['mime'] as String).startsWith('image/')
+                            ? ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(widget.api.mediaUrl(a['id']), width: 240, fit: BoxFit.cover))
+                            : Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.attach_file), Flexible(child: Text(a['name']))]),
+                      if (m['rich'] != null && m['deleted_at'] == null)
+                        RichContentView(
+                          rich: (m['rich'] as Map).cast<String, dynamic>(), api: widget.api,
+                          voiceMedia: media.where((a) => (a['mime'] as String).startsWith('audio/')).firstOrNull,
+                          onQuickReply: (t) => _sendRich(t),
+                          onCall: (n) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Dial $n from the Phone tab'))),
+                        ),
+                      if (m['deleted_at'] != null)
+                        const Text('Message deleted', style: TextStyle(fontStyle: FontStyle.italic))
+                      else if ((m['body'] as String).isNotEmpty)
+                        Text(m['body'] + (m['edited_at'] != null ? '  (edited)' : '')),
+                      if (reactions.isNotEmpty) Text(reactions.entries.map((e) => '${e.key}${(e.value as List).length}').join(' ')),
+                      if (out && widget.groupId == null) Align(alignment: Alignment.bottomRight, child: statusTicks(m['status'] as String?)),
+                    ]),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        if (_replyTo != null)
+          ListTile(dense: true, leading: const Icon(Icons.reply), title: Text(_replyTo!['body'], maxLines: 1),
+              trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _replyTo = null))),
+        if (_attachments.isNotEmpty)
+          Wrap(children: [for (final a in _attachments) Chip(label: Text(a['name']!), onDeleted: () => setState(() => _attachments.remove(a)))]),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(children: [
+              IconButton(icon: const Icon(Icons.attach_file), onPressed: _attach),
+              IconButton(icon: const Icon(Icons.place_outlined), tooltip: 'Share location', onPressed: _shareLocation),
+              IconButton(icon: Icon(_recording ? Icons.stop_circle : Icons.mic_none, color: _recording ? Colors.red : null),
+                  tooltip: _recording ? 'Stop & send voice note' : 'Record voice note', onPressed: _toggleVoice),
+              Expanded(child: TextField(controller: _input, onChanged: _onTyping, decoration: const InputDecoration(hintText: 'Text message'), onSubmitted: (_) => _send())),
+              if (widget.other != null) IconButton(icon: const Icon(Icons.schedule_send), tooltip: 'Schedule', onPressed: _scheduleSend),
+              IconButton(icon: const Icon(Icons.send), onPressed: _send),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}

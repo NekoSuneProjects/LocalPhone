@@ -1,0 +1,20 @@
+<!-- FALLBACK ONLY: used when the LocalPhone server is down or unreachable.
+     It never routes anywhere - LocalPhone has no outside line and no emergency calling. -->
+<include>
+  <context name="localphone">
+    <extension name="lp-emergency-fallback">
+      <condition field="destination_number" expression="^\D*(\+?1|9|0|44|00|011)?(911|112|999|000|111|110|119|988|933|116\d{3})\D*$">
+        <action application="answer"/>
+        <action application="speak" data="flite|kal|LocalPhone cannot call emergency services. Hang up and dial from a real phone now."/>
+        <action application="hangup" data="CALL_REJECTED"/>
+      </condition>
+    </extension>
+    <extension name="lp-server-down">
+      <condition field="destination_number" expression="^.*$">
+        <action application="answer"/>
+        <action application="speak" data="flite|kal|LocalPhone is temporarily unavailable. Please try again later."/>
+        <action application="hangup" data="NORMAL_TEMPORARY_FAILURE"/>
+      </condition>
+    </extension>
+  </context>
+</include>

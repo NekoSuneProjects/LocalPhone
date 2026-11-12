@@ -1,0 +1,27 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "local phone",
+      "intents": [
+        { "name": "AMAZON.CancelIntent", "samples": [] },
+        { "name": "AMAZON.HelpIntent", "samples": [] },
+        { "name": "AMAZON.StopIntent", "samples": [] },
+        { "name": "AMAZON.NavigateHomeIntent", "samples": [] },
+        { "name": "AMAZON.FallbackIntent", "samples": [] },
+        { "name": "SummaryIntent", "slots": [], "samples": ["what's new", "do I have any messages", "any missed calls", "check my phone"] },
+        { "name": "ReadMessagesIntent", "slots": [], "samples": ["read my texts", "read my messages", "read new texts", "what are my texts"] },
+        { "name": "CheckVoicemailIntent", "slots": [], "samples": ["check voicemail", "check my voicemail", "play my voicemail", "read my voicemail"] },
+        {
+          "name": "SendTextIntent",
+          "slots": [
+            { "name": "contact", "type": "AMAZON.FirstName" },
+            { "name": "message", "type": "AMAZON.SearchQuery" }
+          ],
+          "samples": ["text {contact} {message}", "send a text to {contact} saying {message}", "message {contact} {message}", "tell {contact} {message}"]
+        },
+        { "name": "CallBackIntent", "slots": [], "samples": ["call back", "call them back", "return the last call", "call back the last caller"] }
+      ],
+      "types": []
+    }
+  }
+}

@@ -1,0 +1,91 @@
+# LocalPhone - full stack with Docker.
+#   cp .env.docker.example .env      # fill in secrets
+#   docker compose pull && docker compose up -d
+# Images are built by GitHub Actions (.github/workflows/docker.yml) and published to GHCR.
+# To build locally instead:  docker compose build   (FreeSWITCH needs: --secret, see freeswitch/README.md)
+#
+# Everything uses host networking: SIP/RTP (calls) and the bot's voice need real ports, not Docker NAT.
+
+
+services:
+  server:
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-server:${LOCALPHONE_TAG:-latest}
+    build: { context: ., target: server }
+    env_file: .env
+    environment:
+      LOCALPHONE_DB: /data/localphone.db
+      LOCALPHONE_MEDIA_DIR: /data/media
+      LOCALPHONE_ESL_HOST: 127.0.0.1
+    volumes:
+      - server-data:/data
+      - fs-storage:/var/lib/freeswitch/storage:ro     # voicemail audio written by FreeSWITCH
+    network_mode: host
+    restart: unless-stopped
+
+  bridge:
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-bridge:${LOCALPHONE_TAG:-latest}
+    build: { context: ., target: bridge }
+    env_file: .env
+    environment:
+      LOCALPHONE_URL: http://127.0.0.1:${LOCALPHONE_PORT:-8787}
+    volumes:
+      - bridge-data:/opt/localphone/bridge/data
+    network_mode: host
+    depends_on: [server]
+    restart: unless-stopped
+
+  freeswitch:
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-freeswitch:${LOCALPHONE_TAG:-latest}
+    build:
+      context: ./freeswitch
+      secrets: [signalwire_token]
+    env_file: .env
+    environment:
+      LOCALPHONE_SERVER_URL: http://127.0.0.1:${LOCALPHONE_PORT:-8787}
+    volumes:
+      - fs-storage:/var/lib/freeswitch/storage
+      - fs-recordings:/var/lib/freeswitch/recordings
+      - ./deploy/tls:/etc/freeswitch/tls:ro              # optional: wss.pem for direct WSS on 7443
+    network_mode: host
+    depends_on: [server]
+    restart: unless-stopped
+
+  coturn:                         # TURN/STUN so app calls work behind strict NAT
+    image: coturn/coturn:latest
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${LOCALPHONE_TURN_SECRET:?set LOCALPHONE_TURN_SECRET in .env}
+      - --realm=${LOCALPHONE_DOMAIN:-phone.example.org}
+      - --min-port=49160
+      - --max-port=49200
+      - --no-cli
+      - --no-multicast-peers
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+    restart: unless-stopped
+
+  caddy:                          # HTTPS + WSS (wss://domain/sip) with automatic Let's Encrypt
+    image: caddy:2
+    network_mode: host
+    environment:
+      LOCALPHONE_DOMAIN: ${LOCALPHONE_DOMAIN:-phone.example.org}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    restart: unless-stopped
+
+secrets:
+  signalwire_token:
+    environment: SIGNALWIRE_TOKEN
+
+volumes:
+  server-data:
+  bridge-data:
+  fs-storage:
+  fs-recordings:
+  caddy-data:

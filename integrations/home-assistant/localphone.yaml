@@ -1,0 +1,86 @@
+# LocalPhone package for Home Assistant.
+# 1. In the LocalPhone app/API create a token:  POST /api/tokens {"name":"Home Assistant"}  -> lpat_...
+# 2. Put in secrets.yaml:
+#      localphone_summary_url: http://192.168.1.10:8787/api/summary
+#      localphone_messages_url: http://192.168.1.10:8787/api/messages
+#      localphone_call_url: http://192.168.1.10:8787/api/calls/click-to-call
+#      localphone_auth: "Bearer lpat_xxxxxxxx"
+# 3. configuration.yaml:   homeassistant:  packages:  localphone: !include localphone.yaml
+# 4. (Optional, instant events) In LocalPhone settings set webhookUrl to
+#      http://<home-assistant>:8123/api/webhook/localphone
+#    and use the automation examples below.
+
+rest:
+  - resource: !secret localphone_summary_url   # e.g. http://192.168.1.10:8787/api/summary
+    headers:
+      Authorization: !secret localphone_auth
+    scan_interval: 30
+    sensor:
+      - name: "LocalPhone unread texts"
+        unique_id: localphone_unread_texts
+        icon: mdi:message-text
+        value_template: "{{ value_json.unreadTexts }}"
+      - name: "LocalPhone missed calls (24h)"
+        unique_id: localphone_missed_calls
+        icon: mdi:phone-missed
+        value_template: "{{ value_json.missedCalls24h }}"
+      - name: "LocalPhone new voicemails"
+        unique_id: localphone_new_voicemails
+        icon: mdi:voicemail
+        value_template: "{{ value_json.newVoicemails }}"
+      - name: "LocalPhone last text"
+        unique_id: localphone_last_text
+        icon: mdi:message
+        value_template: "{{ (value_json.lastText.body if value_json.lastText else '')[:250] }}"
+        json_attributes_path: "$.lastText"
+        json_attributes: [fromName, fromDisplay, at]
+
+rest_command:
+  # Service: rest_command.localphone_send_text  data: { to: "+12025550142", message: "Dinner is ready" }
+  localphone_send_text:
+    url: !secret localphone_messages_url        # e.g. http://192.168.1.10:8787/api/messages
+    method: POST
+    headers:
+      Authorization: !secret localphone_auth
+    content_type: "application/json"
+    payload: '{"to": {{ to | tojson }}, "body": {{ message | tojson }}}'
+  # Service: rest_command.localphone_call  data: { to: "+12025550142" }  (your phone rings, then connects)
+  localphone_call:
+    url: !secret localphone_call_url            # e.g. http://192.168.1.10:8787/api/calls/click-to-call
+    method: POST
+    headers:
+      Authorization: !secret localphone_auth
+    content_type: "application/json"
+    payload: '{"to": {{ to | tojson }}}'
+
+automation:
+  - id: localphone_incoming_call_flash
+    alias: "LocalPhone: flash lights on incoming call"
+    trigger:
+      - platform: webhook
+        webhook_id: localphone
+        allowed_methods: [POST]
+        local_only: true
+    condition:
+      - condition: template
+        value_template: "{{ trigger.json.type == 'call.incoming' }}"
+    action:
+      - service: light.turn_on
+        target: { entity_id: all }
+        data: { flash: short }
+  - id: localphone_text_announce
+    alias: "LocalPhone: announce new texts"
+    trigger:
+      - platform: webhook
+        webhook_id: localphone
+        allowed_methods: [POST]
+        local_only: true
+    condition:
+      - condition: template
+        value_template: "{{ trigger.json.type == 'message.new' }}"
+    action:
+      - service: tts.speak
+        target: { entity_id: tts.google_translate_en_com }   # change to your TTS entity
+        data:
+          media_player_entity_id: media_player.living_room    # Google/Nest/Sonos speaker etc.
+          message: "New LocalPhone text from {{ trigger.json.data.fromName }}: {{ trigger.json.data.body }}"
