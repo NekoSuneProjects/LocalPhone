@@ -287,7 +287,20 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
     notifyListeners();
   }
 
-  void dtmf(String tone) => current?.call.sendDTMF(tone);
+  /// Keypad tones. Not through call.sendDTMF: on Windows and Linux its tones never reach the call (it asks for a sender without an id).
+  void dtmf(String tone) {
+    final pc = current?.call.peerConnection;
+    if (pc == null) return;
+    // One after another: a new tone would cut off the one before it.
+    _tones = _tones.then((_) async {
+      final mic = (await pc.getSenders()).where((s) => s.track?.kind == 'audio').firstOrNull;
+      if (mic == null) return;
+      await mic.dtmfSender.insertDTMF(tone, duration: 120, interToneGap: 70);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }).catchError((Object e) => debugPrint('Keypad tone: $e'));
+  }
+
+  Future<void> _tones = Future.value();
 
   void speaker(bool on) {
     _speaker = on;
