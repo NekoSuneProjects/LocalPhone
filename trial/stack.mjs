@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const base = 'http://localhost:8080', sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const base = 'https://localhost:8443', sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dir = mkdtempSync(join(tmpdir(), 'lpweb-')); let ok = true;
 const fscli = (x) => execFileSync('docker', ['compose', 'exec', '-T', 'freeswitch', 'fs_cli', '-p', process.env.ESL, '-x', x]).toString();
 const reg = async (username) => { const r = await (await fetch(base + '/api/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: 'password123' }) })).json(); if (!r.token) throw new Error(JSON.stringify(r)); return { t: r.token, n: r.user.numbers[0].e164 }; };
@@ -11,7 +11,7 @@ const chromes = []; process.on('exit', () => chromes.forEach((c) => c.kill()));
 let port = 9381;
 async function open(name, token) {
   const cport = port++;
-  chromes.push(spawn('google-chrome', ['--headless=new', '--no-sandbox', '--remote-debugging-port=' + cport, '--user-data-dir=' + join(dir, name), '--no-first-run', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' }));
+  chromes.push(spawn('google-chrome', ['--headless=new', '--no-sandbox', '--ignore-certificate-errors', '--remote-debugging-port=' + cport, '--user-data-dir=' + join(dir, name), '--no-first-run', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' }));
   let p; for (let i = 0; i < 60 && !p; i++) { await sleep(300); p = await fetch(`http://127.0.0.1:${cport}/json`).then((r) => r.json()).then((l) => l.find((x) => x.type === 'page')).catch(() => null); }
   const ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; });
   let id = 0; const logs = []; const wait = new Map();

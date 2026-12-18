@@ -15,14 +15,15 @@ jobs:
           IP=$(hostname -I | awk '{print $1}'); ESL=$(openssl rand -hex 16); echo "ESL=$ESL" >> "$GITHUB_ENV"
           set_() { sed -i "s|^$1=.*|$1=$2|" .env; }
           set_ LOCALPHONE_EXTERNAL_IP "$IP"; set_ LOCALPHONE_SECRET "$(openssl rand -hex 32)"; set_ LOCALPHONE_SERVICE_KEY "$(openssl rand -hex 32)"
-          set_ LOCALPHONE_ESL_PASSWORD "$ESL"; set_ LOCALPHONE_TURN_SECRET "$(openssl rand -hex 32)"; set_ LOCALPHONE_SIP_WSS_URL ws://localhost:8080/sip
+          set_ LOCALPHONE_ESL_PASSWORD "$ESL"; set_ LOCALPHONE_TURN_SECRET "$(openssl rand -hex 32)"; set_ LOCALPHONE_SIP_WSS_URL wss://localhost:8443/sip; set_ LOCALPHONE_SITE https://localhost
+          printf 'services:\n  caddy:\n    ports: ["8443:443"]\n' > docker-compose.override.yml
           docker compose pull -q freeswitch coturn caddy
           docker compose build -q server
           docker compose up -d --no-build server freeswitch coturn caddy
-          for i in $(seq 60); do curl -sf localhost:8080/api/health && docker compose exec -T freeswitch fs_cli -p "$ESL" -x status >/dev/null && break; sleep 2; done
+          for i in $(seq 60); do curl -skf https://localhost:8443/api/health && docker compose exec -T freeswitch fs_cli -p "$ESL" -x status >/dev/null && break; sleep 2; done
           docker compose ps
-      - run: node trial/stack.mjs
+      - run: NODE_TLS_REJECT_UNAUTHORIZED=0 node trial/stack.mjs
       - if: always()
         run: |
           docker compose logs server --tail 40
-          docker compose exec -T freeswitch sh -c "grep -aE 'ERR|CRIT|WARNING|EXECUTE.*(speak|voicemail|play_and|transfer)|Digit|DTMF' /var/log/freeswitch/freeswitch.log | cut -c1-260 | tail -120"
+          docker compose exec -T freeswitch sh -c "grep -av 'SQL ERR' /var/log/freeswitch/freeswitch.log | grep -aE 'ERR|CRIT|WARNING|EXECUTE.*(speak|voicemail|play_and|transfer)|Digit|DTMF' | cut -c1-260 | tail -120"
