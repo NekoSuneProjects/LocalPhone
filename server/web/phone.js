@@ -126,9 +126,16 @@ const Phone = (() => {
     const s = c.session;
     s.on('peerconnection', ({ peerconnection }) => wire(c, peerconnection));
     if (s.connection) wire(c, s.connection);
-    // Don't wait long for slow network routes: two seconds is enough to find the relay.
+    // Don't wait for slow network routes: send the call as soon as our internet address is known for every line (sound and
+    // video each need their own, FreeSWITCH doesn't bundle them), or after a second.
     let go = null;
-    s.on('icecandidate', ({ ready: send }) => { go ??= setTimeout(send, 2000); });
+    const reachable = new Set();
+    s.on('icecandidate', ({ candidate, ready: send }) => {
+      go ??= setTimeout(send, 1000);
+      if (!/ typ (srflx|relay)/.test(candidate?.candidate || '')) return;
+      reachable.add(candidate.sdpMLineIndex);
+      if (reachable.size >= s.connection.getTransceivers().filter((t) => !t.stopped).length) setTimeout(send, 60);
+    });
     s.on('progress', ({ originator, response }) => { if (originator === 'remote' && !c.at) { c.ringing = true; if (!response?.body) ring('out'); draw(); } });
     const connected = () => {
       if (c.at) return;
@@ -156,7 +163,7 @@ const Phone = (() => {
     s.on('failed', over);
   }
 
-  async function dial(target, { withVideo = false, title } = {}) {
+  async function dial(target, { withVideo = false, title, inCall = false } = {}) {
     if (call) throw new Error('You are already in a call.');
     if (!ready()) return false; // the page then asks your other phones to call
     context(); // we are inside a click: allow tones
@@ -171,6 +178,7 @@ const Phone = (() => {
       watch(c);
       c.starting = false;
       draw();
+      if (inCall) note(`${c.title} is already in another call. Wait, or leave a message.`);
     } catch (e) {
       free(c.mic);
       if (call === c) call = null;
@@ -186,6 +194,8 @@ const Phone = (() => {
     const known = /^\d{7,}$/.test(number) ? names.get('+' + number) : null;
     call = { session, number, incoming: true, sending: 'off', remoteVideo: null, title: known || session.remote_identity?.display_name || (number ? pretty('+' + number) : 'Unknown'),
       video: request.getHeader('X-LP-Video') === '1' };
+    const c = call;
+    if (/^\d{7,}$/.test(number)) api('POST', '/api/dial/check', { input: '+' + number }).then((r) => { c.warning = r.warning; c.verified = r.verified && r.name; draw(); }).catch(() => {});
     watch(call);
     ring('in');
     draw();
@@ -287,7 +297,7 @@ const Phone = (() => {
     box('call').hidden = !c && !box('cNote').textContent;
     box('cMain').hidden = !c;
     if (!c) { box('cKeys').hidden = true; return; }
-    box('cName').textContent = c.title;
+    box('cName').textContent = c.warning ? `⚠️ ${c.warning.toUpperCase()} WARNING: ${c.title}` : c.verified ? `✔ ${c.verified} (verified business)` : c.title;
     box('cState').textContent = on ? (c.held ? 'On hold' : 'In a call') : c.answering ? 'Connecting…' : rings ? (c.video ? 'Incoming video call' : 'Incoming call') : c.ringing ? 'Ringing…' : 'Calling…';
     box('cTime').textContent = on ? clock(Date.now() - c.at) : '';
     box('cAnswer').hidden = !rings || c.answering;

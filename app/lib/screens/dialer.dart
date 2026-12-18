@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
+import 'trust.dart';
 import '../sip.dart';
 import '../sounds.dart';
 import 'emergency.dart';
@@ -26,6 +27,7 @@ class _DialerScreenState extends State<DialerScreen> {
 
   void _press(String k) {
     Sounds.dtmf(k);
+    widget.api.warmUp();
     setState(() => _number += k);
   }
 
@@ -72,12 +74,14 @@ class _DialerScreenState extends State<DialerScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.message ?? 'Number not in the LocalPhone network.')));
         return;
       }
+      if (!await confirmWarned(context, r)) return;
       if (!await widget.sip.ready()) {
         // No SIP login on this device: ask the server to ring our other devices and connect (click-to-call).
         final res = await widget.api.clickToCall(r.kind == 'internal' ? r.e164! : _number);
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message'] ?? 'Calling via your other devices…')));
         return;
       }
+      if (r.inCall && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${r.name ?? r.display} ${DialResult.inCallText}')));
       // Internal numbers: dial the normalized number. Short codes (*86, 611...): let FreeSWITCH resolve them.
       // HomeScreen opens the call screen.
       await widget.sip.call(r.kind == 'internal' ? r.e164!.replaceFirst('+', '') : _number.replaceAll(RegExp(r'[^\d*#+]'), ''), video: video,

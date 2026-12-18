@@ -31,9 +31,11 @@ class LpUser {
   final String country;
   final String role;
   final List<LpNumber> numbers;
-  LpUser(this.id, this.username, this.displayName, this.country, this.role, this.numbers);
+  final int newNumberAfter; // when the number can be swapped for a new one
+  LpUser(this.id, this.username, this.displayName, this.country, this.role, this.numbers, [this.newNumberAfter = 0]);
+  bool get isStaff => role == 'staff' || role == 'admin';
   factory LpUser.fromJson(Map<String, dynamic> j) => LpUser(j['id'], j['username'], j['displayName'], j['country'], j['role'],
-      (j['numbers'] as List).map((n) => LpNumber.fromJson(n)).toList());
+      (j['numbers'] as List).map((n) => LpNumber.fromJson(n)).toList(), (j['newNumberAfter'] as num?)?.toInt() ?? 0);
   LpNumber? get primary => numbers.isEmpty ? null : numbers.first;
 }
 
@@ -44,8 +46,13 @@ class DialResult {
   final String? display;
   final String? name;
   final String? message;
-  DialResult(this.kind, this.e164, this.display, this.name, this.message);
-  factory DialResult.fromJson(Map<String, dynamic> j) => DialResult(j['kind'], j['e164'], j['display'], j['name'], j['message']);
+  final bool verified; // a business whose name was checked
+  final String? warning; // staff flagged the number: scam | abuse
+  final bool inCall; // they are talking to someone else right now
+  DialResult(this.kind, this.e164, this.display, this.name, this.message, {this.inCall = false, this.verified = false, this.warning});
+  static const inCallText = 'is already in another call. Wait, or leave a message.';
+  factory DialResult.fromJson(Map<String, dynamic> j) => DialResult(j['kind'], j['e164'], j['display'], j['name'], j['message'],
+      inCall: j['inCall'] == true, verified: j['verified'] == true, warning: j['warning']);
   bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail' || kind == 'conference';
 }
 
@@ -114,11 +121,28 @@ class Api {
 
   String nameOf(String e164) => contactFor(e164)?['name'] as String? ?? pretty(e164);
 
+  /// One connection for all requests: opening a new secure one takes up to half a second each time.
+  http.Client _web = http.Client();
+  DateTime _webUsed = DateTime(0);
+
+  /// After a pause (or sleep) the connection may be dead without us knowing: start a new one.
+  http.Client get _client {
+    final now = DateTime.now();
+    if (now.difference(_webUsed) > const Duration(seconds: 12)) _web = http.Client();
+    _webUsed = now;
+    return _web;
+  }
+
+  /// The user is about to call: connect now, so the call itself starts faster.
+  void warmUp() {
+    if (DateTime.now().difference(_webUsed) > const Duration(seconds: 8)) _req('GET', '/api/health').ignore();
+  }
+
   Future<Map<String, dynamic>> _req(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');
     final http.Response res;
     try {
-      res = await (method == 'GET' ? http.get(uri, headers: _headers) : http.post(uri, headers: _headers, body: jsonEncode(body ?? {}))).timeout(const Duration(seconds: 20));
+      res = await (method == 'GET' ? _client.get(uri, headers: _headers) : _client.post(uri, headers: _headers, body: jsonEncode(body ?? {}))).timeout(const Duration(seconds: 20));
     } catch (_) {
       throw ApiException(0, "Can't reach the LocalPhone server. Check your connection and the server address.", const {});
     }
@@ -207,6 +231,10 @@ class Api {
     await _save();
   }
   Future<void> deleteAccount(String password) => _req('POST', '/api/account/delete', {'password': password});
+  /// Swap our number for a new one. The old one is gone for good.
+  Future<String> burnNumber() async => (await _req('POST', '/api/numbers/burn', {}))['display'];
+  Future<void> flagNumber(String number, String? warning, {String note = ''}) => _req('POST', '/api/staff/flag', {'number': number, 'warning': warning, 'note': note});
+  Future<void> verifyBusiness(String number, String name) => _req('POST', '/api/admin/verify', {'number': number, 'name': name});
   Future<void> releaseNumber(String e164) => _req('POST', '/api/numbers/release', {'e164': e164});
 
   // ---- voicemail greeting ----

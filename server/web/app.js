@@ -14,6 +14,13 @@ function pretty(e164) {
   return m ? (local('GB') ? '0' : '+44 ') + m.slice(1).filter(Boolean).join(' ') : e164;
 }
 const nameOf = (n) => names.get(n) || pretty(n);
+const trust = new Map(); // number -> what the server knows: checked business, or a warning from staff
+const WARN = { scam: 'Scam warning: LocalPhone staff flagged this number. Never share codes, passwords or money.', abuse: 'Abuse warning: LocalPhone staff flagged this number.' };
+const badged = (n) => { const t = trust.get(n); return t?.warning ? `⚠️ ${nameOf(n)} (${t.warning} warning)` : t?.verified ? `✔ ${t.name} (verified business)` : nameOf(n); };
+async function lookUp(n) {
+  trust.set(n, await api('POST', '/api/dial/check', { input: n }));
+  if (peer === n) { $('peer').textContent = badged(n); updateSave(); }
+}
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -86,6 +93,9 @@ function setView(v, title) {
 function updateSave() {
   const c = contacts.find((x) => x.e164 === peer);
   $('saveBtn').hidden = view !== 'chat' || !!c?.pinned;
+  const user = view === 'chat' && trust.get(peer)?.kind === 'internal';
+  $('flagBtn').hidden = !user || !['staff', 'admin'].includes(me?.role);
+  $('bizBtn').hidden = !user || me?.role !== 'admin';
   $('saveBtn').textContent = c ? '👤 Edit contact' : '👤 Save contact';
 }
 
@@ -110,7 +120,8 @@ async function loadThreads() {
 
 async function open(other) {
   peer = other;
-  setView('chat', nameOf(other));
+  setView('chat', badged(other));
+  lookUp(other).catch(() => {}); // only extra information
   await loadChat();
   await loadThreads();
 }
@@ -120,7 +131,7 @@ async function loadChat() {
   if (view !== 'chat' || !other) return;
   const { messages } = await api('GET', '/api/messages?with=' + encodeURIComponent(other));
   if (peer !== other) return; // another conversation was opened meanwhile
-  $('peer').textContent = nameOf(other);
+  $('peer').textContent = badged(other);
   const my = mine();
   render($('msgs'), messages, (m) => m.id, (m) => {
     const div = el('div', { className: 'm' + (my.has(m.from_e164) ? ' out' : '') });
@@ -204,6 +215,22 @@ $('login').onsubmit = async (ev) => {
   } catch (e) { $('lerr').textContent = e.message; }
 };
 $('out').onclick = logout;
+$('burnBtn').onclick = async () => {
+  const days = Math.ceil((me.newNumberAfter - Date.now()) / 86400_000);
+  if (days > 0) return alertBox(`You can get another new number in ${days} day${days === 1 ? '' : 's'}.`);
+  if (!confirm(`Burn ${pretty(me.numbers[0]?.e164 || '')} and get a new number?\n\nThe old number stops working for good: you can never use it again, and its texts, calls, groups and voicemail are gone for you. Your contacts stay. You can do this once every 30 days.`)) return;
+  try { const r = await api('POST', '/api/numbers/burn', {}); alert(`Your new number: ${r.display}`); location.reload(); } catch (e) { alertBox(e.message); }
+};
+$('flagBtn').onclick = async () => {
+  const w = prompt('Warn everyone about this number. Type scam or abuse. Leave empty to remove the warning.', trust.get(peer)?.warning || 'scam');
+  if (w === null) return;
+  try { await api('POST', '/api/staff/flag', { number: peer, warning: w.trim().toLowerCase() }); await lookUp(peer); } catch (e) { alertBox(e.message); }
+};
+$('bizBtn').onclick = async () => {
+  const t = trust.get(peer), name = prompt('Verified business name (check who they are first). Leave empty to remove it.', t?.verified ? t.name : '');
+  if (name === null) return;
+  try { await api('POST', '/api/admin/verify', { number: peer, name }); await lookUp(peer); } catch (e) { alertBox(e.message); }
+};
 $('newBtn').onclick = async () => {
   try { const r = await check($('newTo').value); if (r?.e164) { $('newTo').value = ''; await open(r.e164); $('text').focus(); } } catch (e) { alertBox(e.message); }
 };
@@ -220,9 +247,10 @@ const callNumber = async (to, withVideo = false) => {
   try {
     const r = await check(to); // emergency numbers stop here
     if (!r) return;
+    if (r.warning && !confirm(`${WARN[r.warning]}\n\nCall anyway?`)) return;
     const target = r.kind === 'internal' ? r.e164 : to.replace(/[^\d*#+]/g, '');
     const title = r.kind === 'voicemail' ? 'Voicemail' : r.kind === 'echo' ? 'Echo test' : r.kind === 'support' ? 'LocalPhone Support' : names.get(r.e164) || r.name || (r.e164.startsWith('+') ? pretty(r.e164) : r.display);
-    if (!(await Phone.dial(target, { withVideo, title }))) alertBox((await api('POST', '/api/calls/click-to-call', { to: target })).message);
+    if (!(await Phone.dial(target, { withVideo, title, inCall: r.inCall }))) alertBox((await api('POST', '/api/calls/click-to-call', { to: target })).message);
   } catch (e) { alertBox(e.message); }
 };
 $('callBtn').onclick = () => callNumber(peer);
@@ -366,7 +394,7 @@ function listen() {
   const on = (type, fn) => es.addEventListener(type, (e) => fn(JSON.parse(e.data).data));
   on('ready', () => { live = true; later('all'); }); // also after a lost connection: load what we missed
   es.onerror = () => { live = false; if (es.readyState === EventSource.CLOSED && token) setTimeout(() => { if (token && es.readyState === EventSource.CLOSED) listen(); }, 5000); };
-  on('sync', (d) => later(d.what));
+  on('sync', (d) => (d.what === 'account' ? setTimeout(() => location.reload(), 1500) : later(d.what)));
   on('message.new', (d) => { later('messages'); if (!d.muted && (document.hidden || d.from !== peer)) notify(`💬 ${names.get(d.from) || d.fromName}`, d.body || 'Attachment'); });
   on('message.status', () => later('messages'));
   on('call.media', (d) => Phone.remoteVideo(d.from, d.video !== 'off'));

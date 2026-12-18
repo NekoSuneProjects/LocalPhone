@@ -20,7 +20,10 @@ npm test
 | GET | `/api/numbers/suggest?country=&area=` | ✅ | 5 random free numbers |
 | POST | `/api/numbers/generate` | ✅ | `{country?, area?}`: random extra number |
 | POST | `/api/numbers/claim` | ✅ | `{e164}`: pick a suggested number |
-| POST | `/api/numbers/release` | ✅ | `{e164}`: give back a number (30-day cooldown) |
+| POST | `/api/numbers/release` | ✅ | `{e164}`: give up an extra number for good |
+| POST | `/api/numbers/burn` | ✅ | swap your number for a new one, once per 30 days; the old one is retired for good |
+| POST | `/api/staff/flag` | staff | `{number, warning: scam\|abuse\|null}`: warn everyone about a number |
+| POST | `/api/admin/verify` | admin | `{number, name}`: verified business name |
 | POST | `/api/dial/check` | optional | `{input}`: **the** routing decision for the app, bots and FreeSWITCH (`internal` / `support` / `echo` / `voicemail` / `emergency` / `invalid`) |
 | POST | `/api/messages` | ✅ | `{to, body, from?}`: send a text |
 | GET | `/api/messages?with=` | ✅ | Inbox / thread |

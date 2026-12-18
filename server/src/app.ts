@@ -14,7 +14,7 @@ import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts'
 import { RateLimiter } from './ratelimit.ts';
 import { transcribe } from './transcribe.ts';
 import { validateRich } from './rich.ts';
-import { createFeatures } from './features.ts';
+import { cleanName, createFeatures } from './features.ts';
 import type { Features } from './features.ts';
 import { isDnd } from './settings.ts';
 import { FLAGS } from './numbering/plans.ts';
@@ -116,13 +116,15 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
   const getUser = (id: number) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
   const userNumbers = (id: number) =>
-    (db.prepare('SELECT e164, is_primary, label FROM numbers WHERE user_id = ? ORDER BY is_primary DESC, created_at').all(id) as {
-      e164: string; is_primary: number; label: string | null;
+    (db.prepare('SELECT e164, is_primary, label, warning FROM numbers WHERE user_id = ? ORDER BY is_primary DESC, created_at').all(id) as {
+      e164: string; is_primary: number; label: string | null; warning: string | null;
     }[]).map((n) => ({ e164: n.e164, display: numbering.display(n.e164), local: numbering.displayLocal(n.e164),
-      flag: FLAGS[numbering.locate(n.e164)?.plan.country ?? ''] ?? '', primary: !!n.is_primary, label: n.label }));
+      flag: FLAGS[numbering.locate(n.e164)?.plan.country ?? ''] ?? '', primary: !!n.is_primary, label: n.label, warning: n.warning }));
 
+  const BURN_WAIT_MS = 30 * 86400_000;
   const publicUser = (u: UserRow) => ({
     id: u.id, username: u.username, displayName: u.display_name, country: u.country, role: u.role, extension: (u as any).extension ?? null, numbers: userNumbers(u.id),
+    verifiedName: (u as any).verified_name ?? null, newNumberAfter: ((u as any).burned_at ?? -BURN_WAIT_MS) + BURN_WAIT_MS,
   });
 
   /** STUN + short-lived TURN credentials (coturn --use-auth-secret REST scheme). */
@@ -205,9 +207,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   };
   replaceRetired();
 
+  const UNDER_REVIEW = 'This number has a warning from LocalPhone staff, so it cannot be changed. Contact Support (611).';
   const ensureCanAdd = (userId: number) => {
     const n = (db.prepare('SELECT COUNT(*) AS n FROM numbers WHERE user_id = ?').get(userId) as { n: number }).n;
-    if (n >= config.maxNumbersPerUser) throw new HttpError(409, `Max ${config.maxNumbersPerUser} numbers per account`);
+    if (n >= config.maxNumbersPerUser) throw new HttpError(409, config.maxNumbersPerUser === 1 ? 'Every account has one number. You can swap it for a new one in Settings.' : `Max ${config.maxNumbersPerUser} numbers per account`);
   };
 
   // ---- events ----
@@ -220,13 +223,13 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       platform: string; platform_user_id: string;
     }[]).map((r) => ({ platform: r.platform, platformUserId: r.platform_user_id }));
   const ownerOf = (e164: string) =>
-    db.prepare('SELECT n.user_id, n.kind, n.label, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ?')
-      .get(e164) as { user_id: number | null; kind: string; label: string | null; display_name: string | null } | undefined;
+    db.prepare('SELECT n.user_id, n.kind, n.label, n.warning, u.verified_name IS NOT NULL verified, COALESCE(u.verified_name, u.display_name) display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ?')
+      .get(e164) as { user_id: number | null; kind: string; label: string | null; warning: string | null; verified: number; display_name: string | null } | undefined;
   let features: Features | undefined;
   let esl: EslHandle | null = null;
   const emit = (ev: LpEvent) => bus.emit('event', features ? features.filterEvent(ev) : ev);
   /** Tell all open apps and web pages of a user to load something again. */
-  const sync = (userId: number | null | undefined, what: 'messages' | 'calls' | 'contacts' | 'voicemail' | 'settings') => {
+  const sync = (userId: number | null | undefined, what: 'messages' | 'calls' | 'contacts' | 'voicemail' | 'settings' | 'account') => {
     if (userId) emit({ type: 'sync', recipientUserId: userId, recipientLinked: [], data: { what } });
   };
   const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
@@ -238,6 +241,14 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
 
   /** Shared by the app API and the bot bridge. */
+  /** Is the owner of `callee` in a call with someone other than `caller`? (The time limit catches calls cut off by a server restart.) */
+  const inCall = (callee: string, caller: string | null) => {
+    const owner = ownerOf(callee)?.user_id;
+    if (!owner) return false;
+    return !!db.prepare(`SELECT 1 FROM call_logs c JOIN numbers n ON n.e164 IN (c.from_e164, c.to_e164)
+      WHERE n.user_id = ? AND c.result = 'answered' AND c.ended_at IS NULL AND c.answered_at > ? AND ? NOT IN (c.from_e164, c.to_e164)`).get(owner, Date.now() - 4 * 3600_000, caller ?? '');
+  };
+
   /** Has the owner of `callee` blocked `caller`? Support/system lines can never be blocked. */
   const isBlockedBy = (callee: string, caller: string) => {
     if (numbering.isSystem(caller)) return false;
@@ -255,6 +266,12 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const requireAdmin = (ctx: Ctx) => {
     const u = requireUser(ctx);
     if (u.role !== 'admin') throw new HttpError(403, 'Admins only');
+    return u;
+  };
+
+  const requireStaff = (ctx: Ctx) => {
+    const u = requireUser(ctx);
+    if (u.role !== 'admin' && u.role !== 'staff') throw new HttpError(403, 'Staff only');
     return u;
   };
 
@@ -290,7 +307,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       .run(fromE164, dest.e164, body, now, media.length ? JSON.stringify(media) : null, replyTo, opts.auto ? 1 : null, rich ? JSON.stringify(rich) : null);
     const msg = {
       id: Number(r.lastInsertRowid), from: fromE164, fromDisplay: numbering.display(fromE164),
-      fromName: staffName ? `${staffName} (Support)` : sender?.display_name ?? 'LocalPhone',
+      fromName: staffName ? `${staffName} (Support)` : (ownerOf(fromE164)?.warning ? `⚠️ ${ownerOf(fromE164)!.warning} warning: ` : '') + ((sender && ownerOf(fromE164)?.display_name) ?? sender?.display_name ?? 'LocalPhone'),
       to: dest.e164, toDisplay: dest.display, body, createdAt: now, media, replyTo, auto: !!opts.auto, rich,
     };
     if (dest.kind === 'support') {
@@ -437,7 +454,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) throw new HttpError(400, 'Username: 3-32 letters, numbers, _ . -');
       if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
       const country = countryOf(body.country, numbering.defaultCountry);
-      const displayName = String(body.displayName ?? username).slice(0, 64);
+      const displayName = cleanName(body.displayName ?? username) || username;
       let userId = 0;
       db.exec('BEGIN');
       try {
@@ -510,7 +527,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     ['POST', /^\/api\/numbers\/generate$/, (ctx) => {
       const u = requireUser(ctx);
       ensureCanAdd(u.id);
-      const e164 = assignRandom(u.id, countryOf(ctx.body.country, u.country), ctx.body.area ? String(ctx.body.area) : undefined);
+      const e164 = assignRandom(u.id, countryOf(ctx.body.country, u.country), ctx.body.area ? String(ctx.body.area) : undefined, !userNumbers(u.id).length);
       return { e164, display: numbering.display(e164) };
     }],
 
@@ -522,7 +539,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (numbering.isSystem(e164) || !numbering.assignable(numbering.locate(e164)!.plan.country).includes(e164)) {
         throw new HttpError(403, 'That number is reserved');
       }
-      if (!claimNumber(db, e164, u.id, false)) throw new HttpError(409, 'Number already taken');
+      if (!claimNumber(db, e164, u.id, !userNumbers(u.id).length)) throw new HttpError(409, 'Number already taken');
       return { e164, display: numbering.display(e164) };
     }],
 
@@ -530,10 +547,36 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const u = requireUser(ctx);
       const e164 = String(ctx.body.e164 ?? '');
       if (!db.prepare('SELECT 1 FROM numbers WHERE e164 = ? AND user_id = ? AND is_primary = 0').get(e164, u.id)) throw new HttpError(400, 'Not your number (or it is your primary number)');
-      releaseNumber(db, e164);
+      if (ownerOf(e164)?.warning) throw new HttpError(403, UNDER_REVIEW);
+      releaseNumber(db, e164, Date.now(), true);
       discardVoicemail(e164, purgeVoicemail(db, e164));
       dropGreeting(e164);
-      return { released: true, reusableAfterDays: 30 };
+      return { released: true };
+    }],
+
+    // Swap your number for a new one. The old one is retired for good, and it works once every 30 days.
+    ['POST', /^\/api\/numbers\/burn$/, (ctx) => {
+      const u = requireUser(ctx);
+      const old = userNumbers(u.id)[0];
+      if (!old) throw new HttpError(400, 'You have no number yet');
+      if (old.warning) throw new HttpError(403, UNDER_REVIEW);
+      const after = ((u as any).burned_at ?? -BURN_WAIT_MS) + BURN_WAIT_MS, now = Date.now();
+      if (after > now) throw new HttpError(409, `You can get another new number in ${Math.ceil((after - now) / 86400_000)} day(s).`, { after });
+      let e164 = '';
+      db.exec('BEGIN');
+      try {
+        releaseNumber(db, old.e164, now, true);
+        e164 = assignRandom(u.id, numbering.locate(old.e164)!.plan.country, undefined, true);
+        db.prepare('UPDATE users SET burned_at = ? WHERE id = ?').run(now, u.id);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      discardVoicemail(old.e164, purgeVoicemail(db, old.e164));
+      dropGreeting(old.e164);
+      sync(u.id, 'account');
+      return { e164, display: numbering.display(e164), burned: old.e164, newNumberAfter: now + BURN_WAIT_MS };
     }],
 
     // Used by the app dialer, every bot adapter and (later) FreeSWITCH before connecting anything.
@@ -545,10 +588,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         return { ...result, openSystemDialer: true };
       }
       if (result.kind === 'internal') {
-        const row = db.prepare('SELECT n.e164, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ? AND n.user_id IS NOT NULL')
-          .get(result.e164) as { display_name: string } | undefined;
-        if (!row) return { kind: 'invalid', reason: 'not_in_service', message: 'The number you dialed is not in service.' };
-        return { ...result, name: row.display_name };
+        const row = ownerOf(result.e164);
+        if (!row?.user_id) return { kind: 'invalid', reason: 'not_in_service', message: 'The number you dialed is not in service.' };
+        const blocked = !!u && userNumbers(u.id).some((n) => isBlockedBy(result.e164, n.e164));
+        return { ...result, name: row.display_name, verified: !!row.verified, warning: row.warning, inCall: !!u && !blocked && inCall(result.e164, null) };
       }
       if (result.kind === 'invalid') return { ...result, message: result.reason === 'extra_zero' ? 'Leave out the 0 after +44, for example +44 7700 900123.' : 'Number not in the LocalPhone network.' };
       return result;
@@ -653,7 +696,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (existing) return { user: publicUser(existing), created: false };
       const country = countryOf(ctx.body.country, numbering.defaultCountry);
       const username = `${a.platform}_${createHash('sha256').update(a.platformUserId).digest('hex').slice(0, 16)}`.slice(0, 32);
-      const displayName = String(ctx.body.displayName ?? username).slice(0, 64);
+      const displayName = cleanName(ctx.body.displayName ?? username) || username;
       db.exec('BEGIN');
       try {
         const r = db.prepare('INSERT INTO users (username, display_name, pass_hash, country, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -802,9 +845,9 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const loc = numbering.locate(e164);
       if (!loc || !numbering.assignable(loc.plan.country).includes(e164)) throw new HttpError(400, 'Not an assignable number (system, or looks like an emergency number)');
       const r = db.prepare(`INSERT INTO numbers (e164, user_id, kind, created_at) VALUES (?, ?, 'user', ?)
-                            ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL WHERE numbers.user_id IS NULL`)
+                            ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL, warning = NULL, warning_note = NULL WHERE numbers.user_id IS NULL AND numbers.burned = 0`)
         .run(e164, target.id, Date.now());
-      if (r.changes !== 1) throw new HttpError(409, 'Number already owned');
+      if (r.changes !== 1) throw new HttpError(409, 'Number already owned, or burned by its last owner');
       discardVoicemail(e164, purgeNumber(db, e164));
       dropGreeting(e164);
       return { assigned: e164, to: target.username };
@@ -854,7 +897,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   ];
 
   features = createFeatures({
-    db, config, numbering, requireUser, requireAdmin, requireService, platformArgs, requireLinked, userNumbers, ownerOf, getUser, emit,
+    db, config, numbering, requireUser, requireAdmin, requireStaff, requireService, platformArgs, requireLinked, userNumbers, ownerOf, getUser, emit,
     sendMessage, sendGroupMessage, pickFrom, groupMembers, assignRandom, taken,
   });
   routes.push(...(features.routes as Route[]));
@@ -917,11 +960,14 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
           return wakeable.has(o.user_id) || (push.enabled && !!db.prepare('SELECT 1 FROM push_tokens WHERE user_id = ?').get(o.user_id));
         },
         pickedUp: (uuid) => picked.delete(uuid),
+        inCall,
+        warningOf: (e164) => ownerOf(e164)?.warning ?? null,
         onRing: (callee, caller, uuid) => {
           const o = ownerOf(callee);
           if (!o?.user_id) return;
           if (UUID.test(uuid)) ringing.set(callee, { uuid, at: Date.now() });
-          const name = caller ? ownerOf(caller)?.display_name ?? null : null;
+          const who = caller ? ownerOf(caller) : undefined;
+          const name = who?.display_name ? `${who.warning ? `⚠️ ${who.warning.toUpperCase()} WARNING: ` : ''}${who.display_name}${who.verified ? ' ✔' : ''}` : null;
           emit({ type: 'call.incoming', recipientUserId: o.user_id, recipientLinked: [],
             data: { from: caller ?? '', fromDisplay: caller ? numbering.display(caller) : 'Unknown', fromName: name ?? '', to: callee, createdAt: Date.now() } });
         },
@@ -1182,6 +1228,12 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const file = ev['VM-File-Path'];
       if (config.whisperCmd && file) void transcribe(config.whisperCmd, file).then(notify);
       else notify(null);
+      return;
+    }
+    if (ev['Event-Subclass'] === 'lp::voicemail') {
+      const to = ev['lp-callee'] ?? '', o = ownerOf(to);
+      ringing.delete(to);
+      if (o?.user_id) emit({ type: 'call.answered', recipientUserId: o.user_id, recipientLinked: [], data: { from: ev['variable_lp_from'] ?? '', to, voicemail: true } });
       return;
     }
     const callee = ev['variable_lp_to'];

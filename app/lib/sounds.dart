@@ -41,6 +41,8 @@ class Sounds {
       }
     }
     if (!ringtones.containsKey(ringtone)) ringtone = 'ringtone_classic';
+    // Unpack the call sounds now, so ringing starts at once when a call comes in.
+    AudioCache.instance.loadAll([for (final s in [...ringtones.keys.where((k) => !k.startsWith('file:')), 'ringback_gb', 'ringback_us', 'connect', 'hangup']) 'sounds/$s.wav']).ignore();
   }
 
   static Future<void> save() async {

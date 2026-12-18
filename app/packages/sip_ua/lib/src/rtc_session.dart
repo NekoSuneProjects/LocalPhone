@@ -1737,9 +1737,17 @@ class RTCSession extends EventManager implements Owner {
     };
 
     bool hasCandidate = false;
+    final Set<int?> reachable = <int?>{};
+    final int mediaLines = RegExp(r'^m=', multiLine: true).allMatches(desc.sdp ?? '').length;
     _connection!.onIceCandidate = (RTCIceCandidate candidate) {
       if (candidate != null) {
         emit(EventIceCandidate(candidate, ready));
+        // LocalPhone patch: our address on the internet is known for every line (sound and video each need their own,
+        // FreeSWITCH doesn't bundle them), so the call can go out. No need to wait for the rest.
+        if (RegExp(r' typ (srflx|relay)').hasMatch(candidate.candidate ?? '')) {
+          reachable.add(candidate.sdpMLineIndex);
+          if (reachable.length >= mediaLines) setTimeout(() => ready(), 60);
+        }
         if (!hasCandidate) {
           hasCandidate = true;
           /**
