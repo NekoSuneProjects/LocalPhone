@@ -22,7 +22,9 @@ ENV LOCALPHONE_PORT=8787 \
     LOCALPHONE_MOH_DIR=/srv/localphone/moh
 VOLUME ["/data"]
 EXPOSE 8787
-USER node
+COPY --chmod=755 deploy/run-as-node.sh /usr/local/bin/run-as-node
+ENV DATA_DIRS="/data /srv/localphone/greetings /srv/localphone/moh"
+ENTRYPOINT ["run-as-node"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.LOCALPHONE_PORT||8787)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]
@@ -41,5 +43,7 @@ RUN mkdir -p data && chown node:node data
 VOLUME ["/opt/localphone/bridge/data"]
 # 5070/udp = SIP for Discord voice, 8790 = generic relay (Root, Fluxer...)
 EXPOSE 5070/udp 8790
-USER node
+COPY --chmod=755 deploy/run-as-node.sh /usr/local/bin/run-as-node
+ENV DATA_DIRS=/opt/localphone/bridge/data
+ENTRYPOINT ["run-as-node"]
 CMD ["node", "src/main.ts"]

@@ -102,7 +102,7 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
   - [x] (dial *3 + room) Conference rooms (group calls)
 - [x] Messaging service (WebSocket): SMS-style texts, delivery and read receipts, offline queue.
 - [x] Android rings while the app is closed: "Stay connected" (own server, no Google), or Firebase push (optional).
-- [x] (deploy/docker-compose.yml + short-lived TURN credentials) coturn TURN/STUN server for NAT traversal.
+- [x] (docker-compose.yml + short-lived TURN credentials) coturn TURN/STUN server for NAT traversal.
 - [x] Event bus (Redis pub/sub or the ESL socket) so the bot knows about calls and texts in real time.
 
 ## 3. App (Flutter: Windows / Linux / Android)
@@ -295,7 +295,7 @@ Things only the owner can do:
 - [ ] Android signing key as repository secrets (app/README.md). Keep a backup: without it, installed apps can never be updated
 - [ ] Optional: Firebase project (`GOOGLE_SERVICES_JSON` secret + server key). Without it, Android users turn on Settings > Stay connected
 - [ ] Optional: Discord bot token
-- [ ] Repository variable `LOCALPHONE_URL` = `https://your-domain`, so the app starts with the right server
+- [ ] Put the global server online at `https://phone.nekosunevr.co.uk` (the app's default; people can switch to their own server on the login screen)
 - [ ] Privacy policy page (app stores require one: the app uses microphone, camera, location and stores messages)
 
 Live test with two phones/PCs, on different networks (Wi-Fi and mobile data):

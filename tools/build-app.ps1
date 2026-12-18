@@ -1,6 +1,6 @@
 ﻿# Build LocalPhone for Windows (zip + installer) and Android on a Windows machine.
 #   powershell -ExecutionPolicy Bypass -File tools\build-app.ps1 -Url https://phone.example.org
-#   -Url        server address the app starts with (users can still change it)
+#   -Url        global server address (default: https://phone.nekosunevr.co.uk; users can switch to their own)
 #   -Version    e.g. 1.2.0 (default: the one in app\pubspec.yaml)
 #   -Skip       android or windows
 # Needs: Flutter SDK, Visual Studio (Desktop C++), Android SDK, and Inno Setup 6 for the installer.
@@ -16,7 +16,7 @@ function Invoke-Step { param([string]$exe, [string[]]$a) & $exe @a; if ($LASTEXI
 
 if (-not $Version) { $Version = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*([\d.]+)').Matches[0].Groups[1].Value) }
 $flags = @('--release', "--build-name=$Version", "--build-number=$Build")
-if ($Url) { $flags += "--dart-define=LOCALPHONE_URL=$Url" } else { Write-Warning 'No -Url given: the app starts with http://localhost:8787' }
+if ($Url) { $flags += "--dart-define=LOCALPHONE_URL=$Url" }
 
 Invoke-Step flutter @('pub', 'get')
 Invoke-Step flutter @('analyze')

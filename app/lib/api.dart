@@ -49,8 +49,22 @@ class DialResult {
   bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail';
 }
 
-/// Set at build time: flutter build ... --dart-define=LOCALPHONE_URL=https://phone.example.org
-const defaultServer = String.fromEnvironment('LOCALPHONE_URL', defaultValue: 'http://localhost:8787');
+/// The global LocalPhone server: what the app uses unless the user switches to their own server.
+/// Can be changed at build time: flutter build ... --dart-define=LOCALPHONE_URL=https://phone.example.org
+const defaultServer = String.fromEnvironment('LOCALPHONE_URL', defaultValue: 'https://phone.nekosunevr.co.uk');
+
+/// What people type ("phone.example.org", "192.168.1.5:8787") as a full address. Null if it can't be one.
+/// Without http(s):// in front: https for names, http for home network addresses (they rarely have a certificate).
+String? serverUrl(String typed) {
+  var s = typed.trim().replaceAll(RegExp(r'/+$'), '');
+  if (s.isEmpty || s.endsWith(':') || s.contains(RegExp(r'\s'))) return null;
+  if (!s.contains('://')) {
+    final home = RegExp(r'^(localhost|[\w-]+\.local|[\w-]+|\d+\.\d+\.\d+\.\d+)(:\d+)?$').hasMatch(s);
+    s = '${home ? 'http' : 'https'}://$s';
+  }
+  final u = Uri.tryParse(s);
+  return u != null && (u.scheme == 'https' || u.scheme == 'http') && u.host.isNotEmpty ? s : null;
+}
 
 class Api {
   String baseUrl;
@@ -58,6 +72,9 @@ class Api {
   LpUser? me;
 
   Api(this.baseUrl, this.token);
+
+  /// Uses its own server instead of the global one.
+  bool get selfHosted => baseUrl != defaultServer;
 
   static Future<Api> load() async {
     final p = await SharedPreferences.getInstance();

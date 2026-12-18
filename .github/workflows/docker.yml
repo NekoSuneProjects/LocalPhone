@@ -38,6 +38,7 @@ jobs:
           sh -n freeswitch/docker-entrypoint.sh
           sh -n freeswitch/docker-setup.sh
           sh -n freeswitch/build.sh
+          sh -n deploy/run-as-node.sh
 
   # server + bridge images (multi-arch) -> ghcr.io/<owner>/localphone-server, localphone-bridge
   images:

@@ -196,6 +196,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ListTile(leading: const Icon(Icons.admin_panel_settings), title: const Text('Admin'), subtitle: const Text('People, numbers, reports, hold music'),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AdminScreen(api: widget.api)))),
       const Divider(),
+      ListTile(leading: const Icon(Icons.dns), title: Text(widget.api.selfHosted ? 'Own server' : 'Global server'),
+          subtitle: Text('${widget.api.baseUrl}\nLog out to switch between the global server and your own.'), isThreeLine: true),
       ListTile(leading: const Icon(Icons.password), title: const Text('Change password'), onTap: _changePassword),
       ListTile(
         leading: const Icon(Icons.info_outline),

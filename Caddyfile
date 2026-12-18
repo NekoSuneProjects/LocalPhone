@@ -1,0 +1,37 @@
+# One address for everything (used by docker-compose.yml):
+#   /        website, API and live app events -> server
+#   /sip     app calls (WebSocket)            -> FreeSWITCH
+#   /relay   bots on other platforms          -> bridge
+#
+# Behind another proxy (Nginx Proxy Manager...): leave LOCALPHONE_SITE as it is. Caddy speaks plain http and the other proxy does https.
+# Without one: set LOCALPHONE_SITE to your domain and publish ports 80 + 443. Caddy then gets a certificate by itself.
+{
+	servers {
+		# Only these proxies may tell us the real address of a visitor (login limits depend on it)
+		trusted_proxies static {$LOCALPHONE_PROXY_IPS:127.0.0.1}
+		trusted_proxies_strict
+	}
+}
+
+{$LOCALPHONE_SITE:http://:80} {
+	encode gzip
+	handle /sip* {
+		reverse_proxy {$FREESWITCH_ADDR:freeswitch:5066}
+	}
+	handle /relay/* {
+		reverse_proxy {$BRIDGE_ADDR:bridge:8790} {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy {$SERVER_ADDR:server:8787} {
+			flush_interval -1 # keep live events streaming
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}

@@ -43,7 +43,7 @@ cat > autoload_configs/local_stream.conf.xml <<'EOF'
 EOF
 
 # Trusted Discord-bot ACL (localhost by default; more IPs via LOCALPHONE_BOT_IPS at start).
-sed -i 's#</network-lists>#  <list name="lp-bot" default="deny"><node type="allow" cidr="127.0.0.1/32"/></list>\n  </network-lists>#' autoload_configs/acl.conf.xml
+sed -i 's#</network-lists>#  <list name="lp-bot" default="deny"><node type="allow" cidr="127.0.0.1/32"/></list>\n  <list name="lp-esl" default="deny"><node type="allow" cidr="127.0.0.1/32"/></list>\n  <list name="lp-none" default="deny"></list>\n  </network-lists>#' autoload_configs/acl.conf.xml
 
 DIRS="/var/lib/freeswitch /var/log/freeswitch /var/run/freeswitch /var/cache/freeswitch"
 mkdir -p $DIRS /var/lib/freeswitch/storage /var/lib/freeswitch/recordings /var/lib/freeswitch/db /etc/freeswitch/tls

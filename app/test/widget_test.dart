@@ -4,6 +4,7 @@ import 'package:localphone/api.dart';
 import 'package:localphone/screens/card_composer.dart';
 import 'package:localphone/screens/login.dart';
 import 'package:localphone/screens/rich.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   final api = Api('http://localhost:1', null);
@@ -28,6 +29,31 @@ void main() {
     await t.pump();
     expect(find.text('Create account'), findsOneWidget);
     handle.dispose();
+  });
+
+  test('server addresses can be typed the short way', () {
+    expect(serverUrl('phone.example.org/'), 'https://phone.example.org');
+    expect(serverUrl(' 192.168.1.5:8787 '), 'http://192.168.1.5:8787');
+    expect(serverUrl('localhost:8787'), 'http://localhost:8787');
+    expect(serverUrl('http://phone.example.org:81'), 'http://phone.example.org:81');
+    for (final bad in ['', ' ', 'two words', 'ftp://x.org', 'https://']) {
+      expect(serverUrl(bad), isNull, reason: bad);
+    }
+  });
+
+  testWidgets('starts on the global server; the switch asks for an own server', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final fresh = await Api.load();
+    expect(fresh.baseUrl, 'https://phone.nekosunevr.co.uk');
+    await t.pumpWidget(MaterialApp(home: LoginScreen(api: fresh, onLoggedIn: () {})));
+    expect(find.text('Server address'), findsNothing);
+    await t.tap(find.text('Use my own server'));
+    await t.pump();
+    expect(find.text('Server address'), findsOneWidget);
+    await t.tap(find.text('Log in'));
+    await t.pump();
+    expect(find.textContaining('Enter the address of your server'), findsOneWidget);
+    expect(fresh.baseUrl, 'https://phone.nekosunevr.co.uk');
   });
 
   testWidgets('carousel shows every card and quick replies work', (t) async {

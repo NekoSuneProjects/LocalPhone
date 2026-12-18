@@ -33,7 +33,7 @@ Everything runs on your own server. No account, token or paid service is needed 
 | Calls between different networks (STUN/TURN) | coturn, in the Docker stack | No |
 | Ringing a closed Android app | App setting **Stay connected**: the app keeps a connection to your server | No |
 | Voicemail to text | Whisper on your server (optional) | No |
-| HTTPS | Caddy with a free Let's Encrypt certificate. You need a domain name | Certificate only, no account |
+| HTTPS | Caddy or your own proxy, with a free Let's Encrypt certificate. You need a domain name | Certificate only, no account |
 | Google push (Firebase), Discord and other bots | Optional extras. Leave them empty and nothing contacts them | Only if you turn them on |
 
 ## Docker
@@ -43,9 +43,35 @@ cp .env.docker.example .env        # fill in: domain and secrets (openssl rand -
 docker compose up -d --build       # the first build compiles FreeSWITCH, so it takes a while
 docker compose logs -f server
 ```
-The stack is server + bridge + FreeSWITCH + coturn (TURN) + Caddy (HTTPS/WSS). It uses host networking because SIP/RTP calls need real ports. Open these ports: 80/443 TCP, 5060 UDP/TCP (desk phones), 3478 UDP/TCP and 49160-49200 UDP (TURN), and 16384-16484 UDP (call audio).
+The stack is server + bridge + FreeSWITCH + coturn (TURN) + Caddy. All data is in `./data`.
 
-**Home server behind a router:** forward those ports to the server and set `LOCALPHONE_EXTERNAL_IP` to your public IP.
+| Port on this machine | For | Setting in `.env` |
+|---|---|---|
+| 8080 TCP | Website, API and app calls (plain http: put an HTTPS proxy in front) | `LOCALPHONE_HTTP_PORT` |
+| 16384-16484 UDP | Call sound and video | `RTP_START`, `RTP_END` |
+| 3478 UDP/TCP | TURN (calls behind strict networks) | `LOCALPHONE_TURN_PORT` |
+| 49160-49200 UDP | TURN relay | fixed |
+| 5060 UDP/TCP | Desk phones (leave it closed if you have none) | `LOCALPHONE_SIP_PORT` |
+
+Set `LOCALPHONE_EXTERNAL_IP` to the IP address where the UDP ports reach this machine: the public IP of a VPS, or your home's public IP with those ports forwarded in the router. If you only use it at home, use the machine's LAN IP.
+
+### Behind Nginx Proxy Manager (also on another server)
+1. In `.env`: set `LOCALPHONE_DOMAIN` and `LOCALPHONE_SIP_WSS_URL=wss://<your domain>/sip`, and `LOCALPHONE_PROXY_IPS` to the address of the proxy server.
+2. In Nginx Proxy Manager add a proxy host: your domain, scheme `http`, the address of the LocalPhone machine, port `8080`. Turn on **Websockets Support** (app calls need it).
+3. On the SSL tab choose a certificate and turn on **Force SSL**.
+4. On the Advanced tab add:
+   ```nginx
+   proxy_buffering off;
+   proxy_read_timeout 3600s;
+   proxy_send_timeout 3600s;
+   client_max_body_size 50m;
+   ```
+5. Let only the proxy server reach port 8080. The link between the two servers is plain http, so use a VPN (WireGuard, Tailscale) if it crosses the internet.
+
+Nginx Proxy Manager's proxy hosts only carry web traffic. The **UDP ports above must reach the LocalPhone machine directly**, otherwise calls connect without sound.
+
+### Without another proxy
+Caddy can do HTTPS itself: set `LOCALPHONE_SITE` to your domain and `LOCALPHONE_HTTP_PORT=80`, turn on the `443:443` line in `docker-compose.yml`, and open ports 80 and 443.
 
 ### Let GitHub build the images (optional)
 GitHub Actions ([.github/workflows/docker.yml](.github/workflows/docker.yml)) runs the tests, then builds and pushes the images to GitHub Container Registry:
@@ -68,4 +94,4 @@ docker compose pull && docker compose up -d
 `npm test` in `server/` (34 tests) and `bridge/` (5 tests), `flutter test` in `app/` (4 tests + 1 that needs a running server).
 
 ## Releasing the apps
-[.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the repository variable `LOCALPHONE_URL` and the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).
+[.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).

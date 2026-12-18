@@ -9,10 +9,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates openssl libuuid1 zlib1g libjpeg62-turbo libtiff6 libncurses6 libedit2 libsqlite3-0 libcurl4 libpcre2-8-0 \
       libspeex1 libspeexdsp1 libssl3 libsrtp2-1 libminiupnpc17 libnatpmp1 libopus0 libsndfile1 libflite1 \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --user-group --home-dir /var/lib/freeswitch --shell /usr/sbin/nologin freeswitch
+ && groupadd --gid 1000 freeswitch && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /var/lib/freeswitch --shell /usr/sbin/nologin freeswitch
 COPY --from=build /out/usr/ /usr/
 COPY --from=build /out/etc/freeswitch/ /etc/freeswitch/
 RUN ldconfig
+
+# (user 1000 = the same as "node" in the server image: both work with the voicemail and hold-music folders)
 
 # LocalPhone configuration
 COPY autoload_configs/xml_curl.conf.xml /etc/freeswitch/autoload_configs/xml_curl.conf.xml

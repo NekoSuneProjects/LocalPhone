@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -12,16 +13,32 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _user = TextEditingController();
   final _pass = TextEditingController();
-  late final _server = TextEditingController(text: widget.api.baseUrl);
+  late bool _own = widget.api.selfHosted;
+  late final _server = TextEditingController(text: _own ? widget.api.baseUrl : '');
   bool _register = false;
   bool _busy = false;
   String _country = 'US';
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    // Remember somebody's own server, also after they used the global one for a while.
+    SharedPreferences.getInstance().then((p) {
+      if (_server.text.isEmpty) _server.text = p.getString('ownServer') ?? '';
+    });
+  }
+
   Future<void> _submit() async {
+    final server = _own ? serverUrl(_server.text) : defaultServer;
+    if (server == null) {
+      setState(() => _error = 'Enter the address of your server, for example https://phone.example.org');
+      return;
+    }
     setState(() { _busy = true; _error = null; });
     try {
-      await widget.api.setServer(_server.text.trim());
+      await widget.api.setServer(server);
+      if (_own) await (await SharedPreferences.getInstance()).setString('ownServer', server);
       if (_register) {
         await widget.api.register(_user.text.trim(), _pass.text, _country);
       } else {
@@ -46,7 +63,6 @@ class _LoginScreenState extends State<LoginScreen> {
             const SizedBox(height: 8),
             Text('LocalPhone', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium),
             const SizedBox(height: 24),
-            TextField(controller: _server, decoration: const InputDecoration(labelText: 'Server', prefixIcon: Icon(Icons.dns))),
             TextField(controller: _user, decoration: const InputDecoration(labelText: 'Username', prefixIcon: Icon(Icons.person))),
             TextField(controller: _pass, obscureText: true, decoration: const InputDecoration(labelText: 'Password', prefixIcon: Icon(Icons.lock)),
                 onSubmitted: (_) => _submit()),
@@ -59,6 +75,18 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const Padding(padding: EdgeInsets.only(top: 8), child: Text('You will get a free random number. You can pick another later.', textAlign: TextAlign.center)),
             ],
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.dns),
+              title: const Text('Use my own server'),
+              subtitle: Text(_own ? 'Self-hosted' : 'Off: connects to the global server, ${Uri.parse(defaultServer).host}'),
+              value: _own,
+              onChanged: _busy ? null : (v) => setState(() { _own = v; _error = null; }),
+            ),
+            if (_own) TextField(controller: _server, keyboardType: TextInputType.url, autocorrect: false,
+                decoration: const InputDecoration(labelText: 'Server address', hintText: 'https://phone.example.org', prefixIcon: Icon(Icons.link)),
+                onSubmitted: (_) => _submit()),
             if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
             const SizedBox(height: 16),
             FilledButton(onPressed: _busy ? null : _submit, child: Text(_register ? 'Create account' : 'Log in')),
