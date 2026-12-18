@@ -1,14 +1,14 @@
 import { createServer } from 'node:http';
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, renameSync } from 'node:fs';
 import { rm, stat, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Config } from './config.ts';
-import { buildPlans } from './numbering/plans.ts';
+import { buildPlans, RETIRED_PREFIXES } from './numbering/plans.ts';
 import { Numbering } from './numbering/numbers.ts';
-import { openDb, isTaken, claimNumber, seedSystemNumber, logBlocked, purgeNumber, purgeVoicemail, releaseNumber } from './db.ts';
+import { openDb, isTaken, claimNumber, seedSystemNumber, logBlocked, purgeNumber, purgeVoicemail, releaseNumber, renumber } from './db.ts';
 import type { Db } from './db.ts';
 import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts';
 import { RateLimiter } from './ratelimit.ts';
@@ -32,7 +32,8 @@ export interface Ctx { req: IncomingMessage; url: URL; params: string[]; body: a
 export interface LinkedAccount { platform: string; platformUserId: string }
 /** Everything pushed to apps (/api/events) and bot bridges (/api/bridge/events). */
 export interface LpEvent {
-  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'call.answered' | 'call.media' | 'typing';
+  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'call.answered' | 'call.media' | 'typing'
+    | 'sync'; // something of yours changed (also on your other devices): data.what = messages | calls | contacts | voicemail | settings
   recipientUserId: number | null;
   recipientLinked: LinkedAccount[];
   data: Record<string, unknown>;
@@ -152,7 +153,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   /** Generate + atomically claim a random free number. */
   const assignRandom = (userId: number, country: string, range?: string, primary = false): string => {
     for (let attempt = 0; attempt < 5; attempt++) {
-      let [pick] = numbering.suggest(taken, 1, country, range);
+      let [pick] = numbering.suggest(taken, 1, country, range ?? numbering.plan(country).firstChoice);
+      if (!pick && !range) [pick] = numbering.suggest(taken, 1, country);
       if (!pick && !range && features?.maybeExpand()) [pick] = numbering.suggest(taken, 1, country, range);
       if (!pick) throw new HttpError(409, 'No free numbers left in that area. Ask an admin to add an area code.');
       if (claimNumber(db, pick, userId, primary)) {
@@ -162,6 +164,46 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     }
     throw new HttpError(503, 'Could not assign a number, try again');
   };
+
+  /** Numbers from a range we stopped using: owners get a proper one and keep everything, unused ones are deleted. */
+  const replaceRetired = () => {
+    const old = (db.prepare('SELECT n.e164, n.user_id, n.kind, u.country FROM numbers n LEFT JOIN users u ON u.id = n.user_id ORDER BY n.e164').all() as
+      { e164: string; user_id: number | null; kind: string; country: string | null }[]).filter((n) => RETIRED_PREFIXES.some((p) => n.e164.startsWith(p)));
+    if (!old.length) return;
+    if (config.dbPath !== ':memory:') {
+      const copy = `${config.dbPath}.before-new-numbers-${Date.now()}`;
+      db.prepare('VACUUM INTO ?').run(copy);
+      console.log(`[numbers] replacing ${old.length} old number(s). Copy of the database: ${copy}`);
+    }
+    for (const n of old) {
+      const country = [...numbering.plans.values()].find((p) => n.e164.startsWith(`+${p.countryCode}`))?.country ?? n.country ?? undefined;
+      const keep = n.user_id !== null || n.kind === 'server';
+      const to = keep ? numbering.suggest(taken, 1, country, numbering.plan(country).firstChoice)[0] ?? numbering.suggest(taken, 1, country)[0] : undefined;
+      if (keep && !to) { console.warn(`[numbers] no free number to replace ${n.e164}`); continue; }
+      db.exec('BEGIN');
+      try {
+        if (to) {
+          discard(renumber(db, n.e164, to));
+          const p = numbering.plan(country);
+          if (n.user_id !== null) {
+            db.prepare('INSERT INTO messages (from_e164, to_e164, body, created_at, auto) VALUES (?, ?, ?, ?, 1)').run(`+${p.countryCode}${p.supportNsn}`, to,
+              `Your LocalPhone number has changed. Your new number is ${numbering.displayLocal(to)}. Your texts, contacts and voicemail are still here. Desk phones need the new phone login from Settings.`, Date.now());
+          }
+        } else {
+          discard(purgeNumber(db, n.e164));
+          db.prepare('DELETE FROM numbers WHERE e164 = ?').run(n.e164);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      const [a, b] = [greetingPath(n.e164), to ? greetingPath(to) : null];
+      if (a && b && existsSync(a)) renameSync(a, b);
+      console.log(`[numbers] ${n.e164} ${to ? `is now ${to}` : 'deleted (nobody used it)'}`);
+    }
+  };
+  replaceRetired();
 
   const ensureCanAdd = (userId: number) => {
     const n = (db.prepare('SELECT COUNT(*) AS n FROM numbers WHERE user_id = ?').get(userId) as { n: number }).n;
@@ -183,6 +225,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   let features: Features | undefined;
   let esl: EslHandle | null = null;
   const emit = (ev: LpEvent) => bus.emit('event', features ? features.filterEvent(ev) : ev);
+  /** Tell all open apps and web pages of a user to load something again. */
+  const sync = (userId: number | null | undefined, what: 'messages' | 'calls' | 'contacts' | 'voicemail' | 'settings') => {
+    if (userId) emit({ type: 'sync', recipientUserId: userId, recipientLinked: [], data: { what } });
+  };
   const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
   bus.on('event', (ev: LpEvent) => {
     if (!ev.recipientUserId || !push.enabled) return;
@@ -234,7 +280,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       logBlocked(db, dest.code);
       throw new HttpError(403, dest.message, { kind: 'emergency' });
     }
-    if (dest.kind === 'invalid' || dest.kind === 'echo' || dest.kind === 'voicemail') throw new HttpError(400, 'Cannot text that number');
+    if (dest.kind === 'invalid' || dest.kind === 'echo' || dest.kind === 'voicemail' || dest.kind === 'conference') throw new HttpError(400, 'Cannot text that number');
     if (!taken(dest.e164)) throw new HttpError(404, 'The number you texted is not in service');
     if (isBlockedBy(dest.e164, fromE164)) throw new HttpError(403, 'This number is not accepting your messages.');
     const now = Date.now();
@@ -268,6 +314,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         features?.afterDirectMessage(msg, owner.user_id);
       }
     }
+    sync(sender?.id, 'messages'); // the sender's other devices
     return { ...msg, support: dest.kind === 'support' };
   };
 
@@ -317,6 +364,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       notified.add(o.user_id);
       emit({ type: 'message.new', recipientUserId: o.user_id, recipientLinked: linkedOf(o.user_id), data: msg });
     }
+    sync(sender.id, 'messages');
     return msg;
   };
 
@@ -502,7 +550,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         if (!row) return { kind: 'invalid', reason: 'not_in_service', message: 'The number you dialed is not in service.' };
         return { ...result, name: row.display_name };
       }
-      if (result.kind === 'invalid') return { ...result, message: 'Number not in the LocalPhone network.' };
+      if (result.kind === 'invalid') return { ...result, message: result.reason === 'extra_zero' ? 'Leave out the 0 after +44, for example +44 7700 900123.' : 'Number not in the LocalPhone network.' };
       return result;
     }],
 
@@ -540,7 +588,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const ph = mine.map(() => '?').join(',') || "''";
       const changed = db.prepare(`UPDATE messages SET read_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ? AND read_at IS NULL AND to_e164 IN (${ph})`)
         .run(Date.now(), Date.now(), Number(ctx.params[0]), ...mine).changes;
-      if (changed) notifyStatus(Number(ctx.params[0]), 'read');
+      if (changed) { notifyStatus(Number(ctx.params[0]), 'read'); sync(u.id, 'messages'); }
       return { ok: true };
     }],
 
@@ -824,7 +872,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const picked = new Set<string>();
   routes.push(['POST', /^\/api\/calls\/pickup$/, async (ctx) => {
     const u = requireUser(ctx);
-    if (!esl) throw new HttpError(503, 'Calling server not connected');
+    if (!esl) throw new HttpError(409, 'The calling server is not connected');
     for (const n of userNumbers(u.id)) {
       const c = ringing.get(n.e164);
       if (!c || Date.now() - c.at > 90_000) continue;
@@ -838,8 +886,14 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   }]);
 
   // ---- FreeSWITCH (mod_xml_curl) ----
-  const logCall = (from: string, to: string, result: string) =>
-    Number(db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result).lastInsertRowid);
+  const syncCall = (from: string, to: string) => {
+    for (const id of new Set([ownerOf(from)?.user_id, ownerOf(to)?.user_id])) sync(id, 'calls');
+  };
+  const logCall = (from: string, to: string, result: string) => {
+    const id = Number(db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result).lastInsertRowid);
+    syncCall(from, to);
+    return id;
+  };
   const fsXml = (p: URLSearchParams): string => {
     const section = p.get('section');
     if (section === 'dialplan') {
@@ -939,7 +993,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
   /** Server-Sent Events stream. Apps get their own events; bridges get everything for their platform. */
   const openStream = (req: IncomingMessage, res: ServerResponse, filter: (ev: LpEvent) => boolean) => {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive',
+      'x-accel-buffering': 'no' }); // nginx (Nginx Proxy Manager) would otherwise hold events back
     res.write(': connected\n\n');
     const onEvent = (ev: LpEvent) => {
       if (!filter(ev)) return;
@@ -988,13 +1043,15 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
             n > 0 ? wakeable.set(userId, n) : wakeable.delete(userId);
           });
         }
-        return openStream(req, res, (ev) => ev.recipientUserId === userId);
+        openStream(req, res, (ev) => ev.recipientUserId === userId);
+        res.write('event: ready\ndata: {"type":"ready","data":{}}\n\n'); // apps load what they missed while offline
+        return;
       }
       if (req.method === 'GET' && url.pathname === '/api/bridge/events') {
         if (!service) throw new HttpError(401, 'Service key required');
         const platform = url.searchParams.get('platform');
         return openStream(req, res, (ev) =>
-          !platform || ev.type === 'support.message' || ev.recipientLinked.some((l) => l.platform === platform));
+          (!platform && ev.type !== 'sync') || ev.type === 'support.message' || ev.recipientLinked.some((l) => l.platform === platform));
       }
 
       const audio = req.method === 'GET' ? /^\/api\/voicemail\/(\d+)\/audio$/.exec(url.pathname) : null;
@@ -1085,6 +1142,9 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       }
       const out = await route[2]({ req, url, params: (match as RegExpExecArray | null)?.slice(1) ?? [], body, userId, service });
       send(res, 200, out);
+      const what = req.method === 'POST' && userId !== null
+        ? /^\/api\/(contacts|voicemail|settings|threads|groups|messages\/\d+\/(?:edit|delete|react))(\/|$)/.exec(url.pathname)?.[1] : undefined;
+      if (what) sync(userId, what === 'contacts' || what === 'voicemail' || what === 'settings' ? what : 'messages');
     } catch (e: any) {
       if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra });
       console.error(e);
@@ -1128,6 +1188,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (ev['Event-Name'] === 'CHANNEL_BRIDGE' && o?.user_id) emit({ type: 'call.answered', recipientUserId: o.user_id, recipientLinked: [], data: { from: ev['variable_lp_from'] ?? '', to: callee } });
     }
     const logId = Number(ev['variable_lp_log_id']);
+    if (ev['Event-Name'] === 'CHANNEL_BRIDGE' && logId) {
+      const c = db.prepare("UPDATE call_logs SET result = 'answered', answered_at = ? WHERE id = ? AND answered_at IS NULL AND ended_at IS NULL RETURNING from_e164, to_e164").get(Date.now(), logId) as any;
+      if (c) syncCall(c.from_e164, c.to_e164);
+    }
     if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && logId) {
       const now = Date.now();
       if (ev['variable_last_bridge_to']) {
@@ -1137,6 +1201,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         const busy = ev['variable_originate_disposition'] === 'USER_BUSY';
         db.prepare("UPDATE call_logs SET ended_at = ?, result = CASE WHEN result = 'dialed' THEN ? ELSE result END WHERE id = ?").run(now, busy ? 'busy' : 'missed', logId);
       }
+      const c = db.prepare('SELECT from_e164, to_e164 FROM call_logs WHERE id = ?').get(logId) as any;
+      if (c) syncCall(c.from_e164, c.to_e164);
     }
     if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && ev['variable_lp_to'] && !ev['variable_last_bridge_to']) {
       // Caller side of a call that never connected = missed call for the callee.

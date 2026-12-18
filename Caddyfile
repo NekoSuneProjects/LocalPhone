@@ -16,7 +16,14 @@
 {$LOCALPHONE_SITE:http://:80} {
 	encode gzip
 	handle /sip* {
-		reverse_proxy {$FREESWITCH_ADDR:freeswitch:5066}
+		# Apps mark their calls "WSS" (secure). FreeSWITCH silently drops that on its plain port 5066, so use its secure port.
+		# The certificate there is FreeSWITCH's own (self-made): no check needed, the traffic stays on this machine.
+		reverse_proxy {$FREESWITCH_ADDR:https://freeswitch:7443} {
+			transport http {
+				tls_insecure_skip_verify
+				versions 1.1
+			}
+		}
 	}
 	handle /relay/* {
 		reverse_proxy {$BRIDGE_ADDR:bridge:8790} {

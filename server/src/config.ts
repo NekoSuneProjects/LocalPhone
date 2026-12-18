@@ -1,3 +1,4 @@
+import { US_AREA_CODES } from './numbering/plans.ts';
 import { randomBytes } from 'node:crypto';
 
 export interface Config {
@@ -81,7 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     whisperCmd: env.LOCALPHONE_WHISPER_CMD ?? '',
     mediaDir: env.LOCALPHONE_MEDIA_DIR ?? 'data/media',
     authPerMinute: Number(env.LOCALPHONE_AUTH_PER_MINUTE ?? 10),
-    usAreaCodePool: list(env.LOCALPHONE_US_AREA_CODE_POOL, ''),
+    usAreaCodePool: [...new Set([...list(env.LOCALPHONE_US_AREA_CODE_POOL, ''), ...US_AREA_CODES])],
     fcmServiceAccount: env.LOCALPHONE_FCM_SERVICE_ACCOUNT ?? '',
     fcmBase: env.LOCALPHONE_FCM_BASE ?? 'https://fcm.googleapis.com',
     oauthRedirects: list(env.LOCALPHONE_OAUTH_REDIRECTS, ''),

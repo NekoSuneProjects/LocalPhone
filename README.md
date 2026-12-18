@@ -70,6 +70,8 @@ Set `LOCALPHONE_EXTERNAL_IP` to the IP address where the UDP ports reach this ma
 
 Nginx Proxy Manager's proxy hosts only carry web traffic. The **UDP ports above must reach the LocalPhone machine directly**, otherwise calls connect without sound.
 
+**Cloudflare in front of the domain** works for the website, texts and the call connection. Calls' sound and video do not pass through it: `LOCALPHONE_EXTERNAL_IP` must be the real IP address of this machine.
+
 ### Without another proxy
 Caddy can do HTTPS itself: set `LOCALPHONE_SITE` to your domain and `LOCALPHONE_HTTP_PORT=80`, turn on the `443:443` line in `docker-compose.yml`, and open ports 80 and 443.
 
@@ -90,8 +92,20 @@ docker login ghcr.io                # only if the packages are private (default 
 docker compose pull && docker compose up -d
 ```
 
+## Numbers
+All numbers are made up: they come from ranges that are kept free for films and TV, so they never belong to a real person.
+
+| Dial | For |
+|---|---|
+| `*86` (or hold 1; UK also `1571`) | Voicemail |
+| `611` or `0` (UK also `150`) | LocalPhone Support |
+| `*43` | Echo test: hear yourself |
+| `*3` + room number, for example `*3100` | Conference room |
+
+UK users see UK numbers as `07700 900123`, `020 7946 0123` or `0121 496 0123`, and everybody else as `+44 7700 900123`. US users see `(202) 555-0123`, and everybody else `+1 (202) 555-0123`. Settings > Number format changes this.
+
 ## Tests
-`npm test` in `server/` (34 tests) and `bridge/` (5 tests), `flutter test` in `app/` (4 tests + 1 that needs a running server).
+`npm test` in `server/` (40 tests) and `bridge/` (5 tests), `flutter test` in `app/` (4 tests + 1 that needs a running server).
 
 ## Releasing the apps
 [.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).

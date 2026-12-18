@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../sip.dart';
 import 'card_composer.dart';
+import 'contacts.dart' show editContact;
 import 'emergency.dart';
 import 'rich.dart';
 
@@ -22,22 +23,12 @@ class MessagesScreenState extends State<MessagesScreen> {
   List<Map<String, dynamic>> _groups = [];
   Map<String, Map<String, dynamic>> _settings = {};
   bool _showArchived = false;
-  final _live = StreamController<Map<String, dynamic>>.broadcast();
 
   @override
   void initState() {
     super.initState();
     reload();
   }
-
-  @override
-  void dispose() {
-    _live.close();
-    super.dispose();
-  }
-
-  /// typing / message.updated events from HomeScreen, forwarded to the open conversation.
-  void onLiveEvent(Map<String, dynamic> ev) => _live.add(ev);
 
   Future<void> reload() async {
     try {
@@ -136,7 +127,7 @@ class MessagesScreenState extends State<MessagesScreen> {
   Future<void> _open(String key, String title) async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) => ConversationScreen(
       api: widget.api, sip: widget.sip, other: key.startsWith('group:') ? null : key,
-      groupId: key.startsWith('group:') ? int.parse(key.substring(6)) : null, title: title, live: _live.stream)));
+      groupId: key.startsWith('group:') ? int.parse(key.substring(6)) : null, title: title)));
     reload();
   }
 
@@ -219,8 +210,7 @@ class ConversationScreen extends StatefulWidget {
   final String? other;
   final int? groupId;
   final String? title;
-  final Stream<Map<String, dynamic>>? live;
-  const ConversationScreen({super.key, required this.api, required this.sip, this.other, this.groupId, this.title, this.live});
+  const ConversationScreen({super.key, required this.api, required this.sip, this.other, this.groupId, this.title});
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
@@ -230,6 +220,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   List<Map<String, dynamic>> _msgs = [];
   StreamSubscription? _sub;
   Timer? _poll;
+  Timer? _soon;
   bool _otherTyping = false;
   Timer? _typingOff;
   DateTime _lastTypingSent = DateTime(2000);
@@ -241,14 +232,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
     super.initState();
     _load();
     _poll = Timer.periodic(const Duration(seconds: 10), (_) => _load());
-    _sub = widget.live?.listen((ev) {
-      final d = ev['data'] as Map<String, dynamic>;
+    _sub = widget.api.live.stream.listen((ev) {
+      final d = (ev['data'] as Map?)?.cast<String, dynamic>() ?? const {};
       if (ev['type'] == 'typing' && (d['from'] == widget.other || (widget.groupId != null && d['group'] == widget.groupId))) {
         setState(() => _otherTyping = true);
         _typingOff?.cancel();
         _typingOff = Timer(const Duration(seconds: 4), () { if (mounted) setState(() => _otherTyping = false); });
       }
-      if (ev['type'] == 'message.updated' || ev['type'] == 'message.status') _load();
+      if (ev['type'] == 'message.new') setState(() => _otherTyping = false);
+      final what = d['what'];
+      if (['message.new', 'message.updated', 'message.status', 'ready'].contains(ev['type']) || (ev['type'] == 'sync' && (what == 'messages' || what == 'contacts'))) {
+        _soon ??= Timer(const Duration(milliseconds: 100), () { _soon = null; _load(); }); // several events at once = one reload
+      }
     });
   }
 
@@ -256,6 +251,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void dispose() {
     _sub?.cancel();
     _poll?.cancel();
+    _soon?.cancel();
     _typingOff?.cancel();
     super.dispose();
   }
@@ -432,9 +428,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final contact = widget.other == null ? null : widget.api.contactFor(widget.other!);
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title ?? widget.other ?? 'Messages'), actions: [
+      appBar: AppBar(title: Text(contact?['name'] as String? ?? widget.title ?? widget.other ?? 'Messages'), actions: [
+        if (widget.other != null && contact?['verified'] != true)
+          IconButton(
+            tooltip: contact == null ? 'Save contact' : 'Edit contact',
+            icon: Icon(contact == null ? Icons.person_add_alt : Icons.manage_accounts_outlined),
+            onPressed: () async { if (await editContact(context, widget.api, contact ?? {'e164': widget.other}) && mounted) setState(() {}); },
+          ),
         if (widget.other != null) IconButton(tooltip: 'Call', icon: const Icon(Icons.call), onPressed: () => _call(widget.other!)),
       ], bottom: _otherTyping
           ? const PreferredSize(preferredSize: Size.fromHeight(16), child: Text('typing…', style: TextStyle(fontStyle: FontStyle.italic)))

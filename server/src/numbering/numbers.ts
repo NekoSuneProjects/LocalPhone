@@ -1,5 +1,6 @@
 // Parsing, dial resolution and number generation.
 import { randomInt } from 'node:crypto';
+import { CONFERENCE, SHORT_CODES } from './plans.ts';
 import type { NumberingPlan, NumberRange, ShortCodeAction } from './plans.ts';
 import { buildEmergencyChecker, EMERGENCY_WARNING } from './emergency.ts';
 import type { EmergencyChecker } from './emergency.ts';
@@ -7,8 +8,9 @@ import type { EmergencyChecker } from './emergency.ts';
 export type DialResult =
   | { kind: 'emergency'; code: string; message: string }
   | { kind: ShortCodeAction; e164: string; display: string }
+  | { kind: 'conference'; e164: string; display: string } // e164 = what to dial, e.g. *3100
   | { kind: 'internal'; e164: string; display: string; country: string }
-  | { kind: 'invalid'; reason: 'empty' | 'not_in_network' };
+  | { kind: 'invalid'; reason: 'empty' | 'not_in_network' | 'extra_zero' };
 
 export class Numbering {
   readonly plans: Map<string, NumberingPlan>;
@@ -21,7 +23,7 @@ export class Numbering {
     this.defaultCountry = defaultCountry;
     this.emergency = buildEmergencyChecker(plans.values());
     for (const p of plans.values()) {
-      for (const sc of Object.keys(p.shortCodes)) {
+      for (const sc of [...Object.keys(SHORT_CODES), ...Object.keys(p.shortCodes)]) {
         if (this.emergency.check(sc).blocked) throw new Error(`Short code ${sc} collides with an emergency code`);
       }
     }
@@ -100,9 +102,12 @@ export class Numbering {
     const em = this.emergency.check(t);
     if (em.blocked) return { kind: 'emergency', code: em.code!, message: EMERGENCY_WARNING };
 
-    // 2. Short codes (support / voicemail).
+    // 2. Service numbers (support / voicemail / echo test) and conference rooms.
     const home = this.plan(homeCountry);
-    const sc = home.shortCodes[t.replace(/#$/, '')];
+    const code = t.replace(/#$/, '');
+    const room = CONFERENCE.exec(code)?.[1];
+    if (room) return { kind: 'conference', e164: code, display: `Conference room ${room}` };
+    const sc = home.shortCodes[code] ?? SHORT_CODES[code];
     if (sc) {
       const e164 = '+' + home.countryCode + (sc === 'echo' ? home.echoNsn : home.supportNsn);
       return { kind: sc, e164, display: this.display(e164) };
@@ -111,6 +116,7 @@ export class Numbering {
     // 3. Full numbers - must be inside one of our fictional ranges.
     const e164 = this.toE164(t, homeCountry);
     const loc = e164 ? this.locate(e164) : null;
+    if (/^(\+|00|011)440/.test(t)) return { kind: 'invalid', reason: 'extra_zero' }; // +44 07700...: the 0 must go
     if (!e164 || !loc) return { kind: 'invalid', reason: 'not_in_network' };
     if (loc.nsn === loc.plan.supportNsn) return { kind: 'support', e164, display: this.display(e164) };
     if (loc.nsn === loc.plan.echoNsn) return { kind: 'echo', e164, display: this.display(e164) };

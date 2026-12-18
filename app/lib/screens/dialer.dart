@@ -41,6 +41,21 @@ class _DialerScreenState extends State<DialerScreen> {
     await _call();
   }
 
+  /// Built-in numbers, the same in every country. Tap to call.
+  Future<void> _serviceNumbers() async {
+    Widget item(IconData icon, String name, String code, String about) =>
+        ListTile(leading: Icon(icon), title: Text('$name: $code'), subtitle: Text(about), onTap: () => Navigator.pop(context, code));
+    final code = await showModalBottomSheet<String>(context: context, isScrollControlled: true, builder: (_) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      item(Icons.voicemail, 'Voicemail', '*86', 'Listen to your messages and record a greeting. Or hold 1.'),
+      item(Icons.support_agent, 'Support', '611', 'LocalPhone Support. 0 works too.'),
+      item(Icons.hearing, 'Echo test', '*43', 'Hear yourself, to check your sound.'),
+      item(Icons.groups, 'Conference room', '*3100', 'Everyone who dials *3 and the same room number (3 to 6 digits) talks together.'),
+    ]))));
+    if (code == null || !mounted) return;
+    setState(() => _number = code);
+    await _call();
+  }
+
   Future<void> _call({bool video = false}) async {
     if (_number.isEmpty) return;
     setState(() => _busy = true);
@@ -59,7 +74,7 @@ class _DialerScreenState extends State<DialerScreen> {
       }
       if (!widget.sip.registered) {
         // No SIP login on this device: ask the server to ring our other devices and connect (click-to-call).
-        final res = await widget.api.clickToCall(r.e164 ?? _number);
+        final res = await widget.api.clickToCall(r.kind == 'internal' ? r.e164! : _number);
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message'] ?? 'Calling via your other devices…')));
         return;
       }
@@ -142,7 +157,7 @@ class _DialerScreenState extends State<DialerScreen> {
                 ),
               ]),
               const SizedBox(height: 8),
-              Text('Support: 611 / 0  •  Voicemail: hold 1  •  Conference: *3 + room', textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
+              TextButton.icon(icon: const Icon(Icons.dialpad, size: 18), label: const Text('Service numbers'), onPressed: _serviceNumbers),
             ]),
           ),
         ),

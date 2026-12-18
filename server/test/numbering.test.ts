@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPlans } from '../src/numbering/plans.ts';
+import { US_AREA_CODES, buildPlans, isValidUsAreaCode } from '../src/numbering/plans.ts';
 import { Numbering } from '../src/numbering/numbers.ts';
 
 const n = new Numbering(buildPlans({ countries: ['US', 'GB'], usAreaCodes: ['202', '312'] }), 'US');
@@ -14,6 +14,38 @@ test('emergency numbers are blocked in every format', () => {
     assert.equal(n.resolveDial(i).kind, 'emergency', `${i} should be blocked`);
     assert.equal(n.resolveDial(i, 'GB').kind, 'emergency', `${i} should be blocked (GB)`);
   }
+});
+
+test('service numbers work in every country', () => {
+  for (const country of ['US', 'GB']) {
+    assert.deepEqual(['611', '0', '*86', '*97', '*43', '*3100', '*3100#'].map((c) => n.resolveDial(c, country).kind),
+      ['support', 'support', 'voicemail', 'voicemail', 'echo', 'conference', 'conference'], country);
+    for (const c of ['*3', '*31', '*999', '*3911x']) assert.ok(!['conference', 'support'].includes(n.resolveDial(c, country).kind), c);
+  }
+  assert.equal(n.resolveDial('1571', 'GB').kind, 'voicemail');
+});
+
+test('US numbers: every common way to write them, and the spare area codes are valid', () => {
+  for (const i of ['(202) 555-0123', '202-555-0123', '1-202-555-0123', '+1 202-555-0123', '+12025550123', '00 1 202 555 0123', '011 1 202 555 0123']) {
+    assert.equal((n.resolveDial(i, 'US') as any).e164, '+12025550123', i);
+  }
+  assert.equal((n.resolveDial('00 1 202 555 0123', 'GB') as any).e164, '+12025550123');
+  assert.deepEqual([n.displayLocal('+12025550123'), n.display('+12025550123')], ['(202) 555-0123', '+1 (202) 555-0123']);
+  for (const ac of US_AREA_CODES) assert.ok(isValidUsAreaCode(ac), ac);
+});
+
+test('UK numbers look like UK numbers', () => {
+  const look = (nsn: string) => [n.displayLocal('+44' + nsn), n.display('+44' + nsn)];
+  assert.deepEqual(look('7700900123'), ['07700 900123', '+44 7700 900123']);
+  assert.deepEqual(look('2079460123'), ['020 7946 0123', '+44 20 7946 0123']);
+  assert.deepEqual(look('2896496123'), ['028 9649 6123', '+44 28 9649 6123']);
+  assert.deepEqual(look('1134960123'), ['0113 496 0123', '+44 113 496 0123']);
+  assert.deepEqual(look('1214960123'), ['0121 496 0123', '+44 121 496 0123']);
+  assert.equal(n.resolveDial('01632 960123', 'GB').kind, 'invalid'); // retired
+  assert.deepEqual(look('3069990123'), ['0306 999 0123', '+44 306 999 0123']);
+  assert.deepEqual(look('8081570123'), ['0808 157 0123', '+44 808 157 0123']);
+  for (const i of ['07700 900123', '0044 7700 900123', '+44 (7700) 900-123']) assert.equal((n.resolveDial(i, 'GB') as any).e164, '+447700900123', i);
+  assert.deepEqual(n.resolveDial('+44 07700 900123'), { kind: 'invalid', reason: 'extra_zero' });
 });
 
 test('support short codes work and are not emergency', () => {

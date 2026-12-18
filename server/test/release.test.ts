@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.ts';
@@ -12,7 +12,7 @@ import { isPublicHost } from '../src/integrations.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'lprel-'));
 const db = openDb(':memory:');
-const config = { port: 0, dbPath: ':memory:', secret: 's', countries: ['US'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3, serviceKey: 'svc',
+const config = { port: 0, dbPath: ':memory:', secret: 's', countries: ['US', 'GB'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3, serviceKey: 'svc',
   sipDomain: 'lp.test', sipWssUrl: 'w', eslHost: '', eslPort: 0, eslPassword: '', adminUsers: ['boss'], botSip: '', botIps: [], whisperCmd: '', mediaDir: dir,
   authPerMinute: 6, usAreaCodePool: [], fcmServiceAccount: '', fcmBase: '', oauthRedirects: [], turnUrls: [], turnSecret: '',
   trustedProxies: ['127.0.0.1'], greetingDir: join(dir, 'greet'), mohDir: join(dir, 'moh') } as Config;
@@ -197,7 +197,7 @@ test('video calls: the "video call" mark reaches the callee, and camera/screen o
   let buf = '';
   while (!buf.includes('call.media')) buf += new TextDecoder().decode((await reader.read()).value);
   ctrl.abort();
-  assert.deepEqual(JSON.parse(/data: (.*)/.exec(buf)![1]!).data, { from: a.num, to: b.num, video: 'screen' });
+  assert.deepEqual(JSON.parse(/event: call\.media\ndata: (.*)/.exec(buf)![1]!).data, { from: a.num, to: b.num, video: 'screen' });
   assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'x' }, a.token)).status, 400);
   assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'off', from: b.num }, a.token)).status, 400); // not my number
 });
@@ -220,4 +220,80 @@ test('self-hosted: phones that stay connected are rung without Firebase, and STU
   config.turnSecret = 's';
   assert.deepEqual((await ice()).map((s) => [s.urls, !!s.username]),
     [['stun:phone.test:3478', false], ['turn:phone.test:3478', true], ['turn:phone.test:3478?transport=tcp', true]]);
+});
+
+test('old 01632 numbers are replaced and nothing gets lost', async () => {
+  const file = join(dir, 'old.db');
+  const d = openDb(file), now = Date.now(), OLD = '+441632960449', US = '+12025550142';
+  d.prepare("INSERT INTO users (id, username, display_name, pass_hash, country, created_at) VALUES (1, 'uk', 'Uk', 'x', 'GB', 1), (2, 'us', 'Us', 'x', 'US', 1)").run();
+  d.prepare("INSERT INTO numbers (e164, user_id, kind, is_primary, created_at) VALUES (?, 1, 'user', 1, 1), (?, 2, 'user', 1, 1), ('+441632960500', NULL, 'user', 0, 1)").run(OLD, US);
+  d.prepare("INSERT INTO sip_accounts (e164, a1_hash, vm_pin, updated_at) VALUES (?, 'h', '4321', 1)").run(OLD);
+  d.prepare("INSERT INTO messages (from_e164, to_e164, body, created_at) VALUES (?, ?, 'hi', 1), (?, ?, 'what', 2)").run(OLD, US, US, OLD);
+  d.prepare("INSERT INTO contacts (user_id, e164, name, created_at) VALUES (2, ?, 'My UK friend', 1)").run(OLD);
+  d.prepare("INSERT INTO voicemails (from_e164, to_e164, file, created_at) VALUES (?, ?, '', 1)").run(US, OLD);
+  d.prepare("INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, 'missed')").run(US, OLD, now);
+  const cfg = { ...config, dbPath: file };
+  const one = createApp(cfg, d); one.server.emit('close');
+  const num = (d.prepare('SELECT e164 FROM numbers WHERE user_id = 1').get() as any).e164 as string;
+  assert.match(num, /^\+447700900\d{3}$/);
+  const count = (sql: string) => (d.prepare(sql).get(num) as any).n;
+  assert.equal(count('SELECT COUNT(*) n FROM messages WHERE from_e164 = ?'), 1);
+  assert.equal(count('SELECT COUNT(*) n FROM messages WHERE to_e164 = ?'), 2); // the old text + "your number has changed"
+  assert.equal(count("SELECT COUNT(*) n FROM contacts WHERE e164 = ? AND name = 'My UK friend'"), 1);
+  assert.equal(count('SELECT COUNT(*) n FROM voicemails WHERE to_e164 = ?'), 1);
+  assert.equal(count('SELECT COUNT(*) n FROM call_logs WHERE to_e164 = ?'), 1);
+  assert.equal((d.prepare('SELECT vm_pin FROM sip_accounts WHERE e164 = ?').get(num) as any).vm_pin, '4321');
+  assert.equal((d.prepare("SELECT COUNT(*) n FROM numbers WHERE e164 LIKE '+441632%'").get() as any).n, 0);
+  assert.equal(readdirSync(dir).filter((f) => f.startsWith('old.db.before-new-numbers-')).length, 1); // a copy was kept
+  createApp(cfg, d).server.emit('close'); // the next start changes nothing
+  assert.equal((d.prepare('SELECT e164 FROM numbers WHERE user_id = 1').get() as any).e164, num);
+  d.close();
+});
+
+test('a new UK account gets a mobile number', async () => {
+  const r = await call('POST', '/api/register', { username: 'ukuser', password: 'password123', country: 'GB' });
+  assert.match(r.data.user.numbers[0].local, /^07700 900\d{3}$/);
+});
+
+test('live updates: every open device hears about texts, calls and contacts', async () => {
+  const a = await reg('livea'), b = await reg('liveb');
+  const open = async (token: string) => {
+    const ctrl = new AbortController();
+    const r = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}`, { signal: ctrl.signal });
+    const reader = r.body!.getReader();
+    let buf = '';
+    return { r, close: () => ctrl.abort(), wait: async (s: string) => {
+      while (!buf.includes(s)) buf += new TextDecoder().decode((await reader.read()).value);
+      buf = buf.slice(buf.indexOf(s) + s.length);
+    } };
+  };
+  const ea = await open(a.token), eb = await open(b.token);
+  assert.equal(ea.r.headers.get('x-accel-buffering'), 'no'); // Nginx Proxy Manager must not hold events back
+  await ea.wait('event: ready');
+  const what = (w: string) => `"data":{"what":"${w}"}`;
+
+  const m = (await call('POST', '/api/messages', { to: b.num, body: 'hi' }, a.token)).data;
+  await ea.wait(what('messages')); // sender's other devices
+  await eb.wait('event: message.new');
+  await call('POST', `/api/messages/${m.id}/read`, {}, b.token);
+  await eb.wait(what('messages'));
+  await ea.wait('"status":"read"');
+
+  assert.equal((await call('POST', '/api/contacts', { number: b.num, name: 'Bee' }, a.token)).status, 200);
+  await ea.wait(what('contacts'));
+  assert.equal((await call('GET', '/api/contacts', undefined, a.token)).data.contacts[1].name, 'Bee');
+
+  const last = async () => (await call('GET', '/api/calls', undefined, b.token)).data.calls[0];
+  const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1) });
+  const id = /lp_log_id=(\d+)/.exec(xml)![1]!;
+  await ea.wait(what('calls')); await eb.wait(what('calls'));
+  assert.equal((await last()).live, 'ringing');
+  app.handleFsEvent({ 'Event-Name': 'CHANNEL_BRIDGE', variable_lp_log_id: id });
+  await ea.wait(what('calls')); await eb.wait(what('calls'));
+  assert.equal((await last()).live, 'active');
+  app.handleFsEvent({ 'Event-Name': 'CHANNEL_HANGUP_COMPLETE', variable_lp_log_id: id, variable_last_bridge_to: 'x', variable_billsec: '7' });
+  await ea.wait(what('calls')); await eb.wait(what('calls'));
+  const done = await last();
+  assert.deepEqual([done.live, done.result, done.durationS], [null, 'answered', 7]);
+  ea.close(); eb.close();
 });

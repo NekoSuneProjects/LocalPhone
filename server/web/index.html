@@ -12,7 +12,7 @@
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; flex-direction:column; }
   header { display:flex; align-items:center; gap:1rem; padding:.6rem 1rem; background:var(--card); border-bottom:1px solid var(--line); }
-  header h1 { font-size:1.1rem; margin:0 } header span { color:var(--dim) } header button { margin-left:auto }
+  header h1 { font-size:1.1rem; margin:0 } header span { color:var(--dim) } header nav { margin-left:auto; display:flex; gap:.5rem; flex-wrap:wrap }
   main { flex:1; display:grid; grid-template-columns: 280px minmax(0,1fr); min-height:0; }
   aside { border-right:1px solid var(--line); overflow:auto; }
   #threads { list-style:none; margin:0; padding:0; }
@@ -21,6 +21,12 @@
   .thread small { display:block; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   section { display:flex; flex-direction:column; min-height:0; min-width:0; }
   #msgs { flex:1; overflow:auto; padding:1rem; display:flex; flex-direction:column-reverse; gap:.4rem; }
+  button:disabled { opacity:.45; cursor:default; }
+  #msgs.list { flex-direction:column; }
+  .row { display:flex; align-items:center; gap:.5rem; padding:.6rem .8rem; border-radius:10px; background:var(--card); }
+  .row > div { flex:1; min-width:0; overflow-wrap:anywhere; } .row small { display:block; color:var(--dim); }
+  #ring { background:#14532d; padding:.6rem 1rem; } #ring:empty { display:none; }
+  #cdlg form { display:flex; flex-direction:column; gap:.6rem; min-width:260px; } #cdlg .btns { display:flex; gap:.5rem; justify-content:flex-end; } #cdlg label.chk { display:flex; gap:.5rem; align-items:center; } #cdlg .chk input { flex:none; }
   .m { max-width:70%; padding:.5rem .8rem; border-radius:14px; background:var(--card); white-space:pre-wrap; word-wrap:break-word; }
   .m.out { align-self:flex-end; background:#115e59; }
   .m img { max-width:240px; border-radius:8px; display:block; }
@@ -60,14 +66,15 @@
 </form>
 
 <div id="app" hidden style="display:contents">
-  <header><h1>📞 LocalPhone</h1><span id="me"></span><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></header>
+  <header><h1>📞 LocalPhone</h1><span id="me"></span><nav aria-label="Main"><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></nav></header>
+  <div id="ring" role="alert"></div>
   <main>
     <aside aria-label="Conversations">
       <div class="bar"><label class="sr" for="newTo">Number to text</label><input id="newTo" placeholder="New: number or 611" inputmode="tel"><button id="newBtn" aria-label="New conversation">+</button></div>
       <ul id="threads"></ul>
     </aside>
     <section>
-      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="callBtn" disabled>📞 Call</button></div>
+      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button></div>
       <div id="msgs" role="log" aria-labelledby="peer" tabindex="0"></div>
       <form class="send" id="send"><label class="sr" for="text">Text message</label><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
     </section>
@@ -75,6 +82,15 @@
 </div>
 
 <dialog id="dlg" aria-labelledby="dlgText"><p id="dlgText"></p><form method="dialog"><button autofocus>OK</button></form></dialog>
+
+<dialog id="cdlg" aria-labelledby="cdTitle"><form method="dialog" id="cform">
+  <h2 id="cdTitle" style="margin:0;font-size:1.1rem">New contact</h2>
+  <label for="cnum">LocalPhone number</label><input id="cnum" inputmode="tel" required>
+  <label for="cname">Name</label><input id="cname" maxlength="64" required>
+  <label class="chk"><input type="checkbox" id="cfav"> Favorite (rings during Do Not Disturb)</label>
+  <div class="err" id="cerr" role="alert"></div>
+  <div class="btns"><button type="button" class="ghost" id="ccancel">Cancel</button><button>Save</button></div>
+</form></dialog>
 
 <script src="/app.js"></script>
 </body>

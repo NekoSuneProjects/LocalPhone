@@ -1,12 +1,20 @@
 # HTTPS for everything with automatic Let's Encrypt certificates.
 #   API + app events:      https://phone.example.org/api/...
-#   App calls (WebRTC):    wss://phone.example.org/sip   -> FreeSWITCH ws-binding :5066 (plain WS, TLS ends here)
+#   App calls (WebRTC):    wss://phone.example.org/sip   -> FreeSWITCH wss-binding :7443
 #   Bot relay (optional):  https://phone.example.org/relay/... -> bridge relay :8790
+# Set FREESWITCH_IP to this machine's own address (FreeSWITCH does not listen on 127.0.0.1:7443)
 # App setting: LOCALPHONE_SIP_WSS_URL=wss://phone.example.org/sip
 {$LOCALPHONE_DOMAIN} {
 	encode gzip
 	handle /sip* {
-		reverse_proxy 127.0.0.1:5066
+		# Apps mark their calls "WSS" (secure). FreeSWITCH silently drops that on its plain port 5066, so use its secure port.
+		# The certificate there is FreeSWITCH's own (self-made): no check needed, the traffic stays on this machine.
+		reverse_proxy https://{$FREESWITCH_IP}:7443 {
+			transport http {
+				tls_insecure_skip_verify
+				versions 1.1
+			}
+		}
 	}
 	handle /relay/* {
 		reverse_proxy 127.0.0.1:8790 {

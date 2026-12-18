@@ -1,5 +1,6 @@
 // FreeSWITCH integration via mod_xml_curl: FreeSWITCH asks us for the dialplan (where does this
 // call go?) and the directory (SIP login for a number). All routing rules stay in Numbering.resolveDial.
+import { CONFERENCE } from './numbering/plans.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Numbering } from './numbering/numbers.ts';
 
@@ -116,7 +117,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
   }
 
   // Conference rooms: *3 + room number (e.g. *3100). Internal only, like everything else.
-  const conf = /^\*3(\d{3,6})$/.exec(dest);
+  const conf = CONFERENCE.exec(dest);
   if (conf) {
     deps.logCall(from, `conf:${conf[1]}`, 'conference');
     return extension('lp-conference', [['answer'], ['speak', `flite|kal|Joining LocalPhone conference room ${conf[1]!.split('').join(' ')}.`], ['conference', `lp-${conf[1]}@default`]]);

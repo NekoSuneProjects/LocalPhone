@@ -147,7 +147,7 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
                   }),
               SwitchListTile(title: const Text('List me in the LocalPhone directory'), value: s['listed'] == true, onChanged: (v) => _set({'listed': v})),
               ListTile(title: const Text('Number format'), trailing: DropdownButton<String>(value: s['displayFormat'],
-                  items: const [DropdownMenuItem(value: 'international', child: Text('+44 7700 900123')), DropdownMenuItem(value: 'local', child: Text('07700 900123'))],
+                  items: const [DropdownMenuItem(value: 'auto', child: Text('Automatic')), DropdownMenuItem(value: 'international', child: Text('+44 7700 900123')), DropdownMenuItem(value: 'local', child: Text('07700 900123'))],
                   onChanged: (v) => _set({'displayFormat': v}))),
               const Divider(),
               const ListTile(title: Text('Smart home', style: TextStyle(fontWeight: FontWeight.bold))),

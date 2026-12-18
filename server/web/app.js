@@ -2,14 +2,38 @@
 const $ = (id) => document.getElementById(id);
 let es; // live events
 let token = localStorage.getItem('lp.token');
-let me = null, peer = null, all = [], names = new Map();
-const nameOf = (n) => names.get(n) || n;
+let me = null, peer = null, names = new Map(), contacts = [];
+let view = null; // what the right side shows: null | 'chat' | 'contacts' | 'calls' | 'voicemail'
+let numberFormat = 'auto';
+/** Numbers of your own country the way people write them there, others with the country code. */
+function pretty(e164) {
+  const local = (c) => numberFormat === 'local' || (numberFormat === 'auto' && me?.country === c);
+  let m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
+  if (m) return `${local('US') ? '' : '+1 '}(${m[1]}) ${m[2]}-${m[3]}`;
+  m = /^\+44(?:(2\d)(\d{4})(\d{4})|(1\d1|11\d|[389]\d\d)(\d{3})(\d{4})|(\d{4})(\d{6}))$/.exec(e164);
+  return m ? (local('GB') ? '0' : '+44 ') + m.slice(1).filter(Boolean).join(' ') : e164;
+}
+const nameOf = (n) => names.get(n) || pretty(n);
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   Object.assign(e, props);
   for (const k of kids) e.append(k);
   return e;
+}
+/** Show `items` in `box`, but only touch what changed: no flicker, focus and playing audio stay. */
+function render(box, items, key, make) {
+  const have = new Map([...box.children].map((n) => [n.dataset.key, n]));
+  const nodes = items.map((it) => {
+    const k = String(key(it)), sig = JSON.stringify(it), old = have.get(k);
+    if (old && old.sig === sig) return old;
+    const n = make(it);
+    n.dataset.key = k; n.sig = sig;
+    if (old?.contains(document.activeElement)) queueMicrotask(() => (n.querySelector('button, a') || n).focus());
+    return n;
+  });
+  for (const n of [...box.children]) if (!nodes.includes(n)) n.remove();
+  nodes.forEach((n, i) => { if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null); });
 }
 function alertBox(text) { $('dlgText').textContent = text; $('dlg').showModal(); }
 
@@ -21,69 +45,104 @@ async function api(method, path, body) {
   return j;
 }
 
-function logout() { token = null; es?.close(); localStorage.removeItem('lp.token'); show(); }
+function logout() { token = null; es?.close(); clearInterval(poll); peer = view = null; $('msgs').replaceChildren(); $('threads').replaceChildren(); $('ring').replaceChildren(); localStorage.removeItem('lp.token'); show(); }
 
 async function show() {
   $('login').hidden = !!token;
   $('app').hidden = !token;
   if (!token) return;
   me = await api('GET', '/api/me');
-  $('me').textContent = me.numbers.map((n) => `${n.flag || ''} ${n.display}`).join('  ·  ');
-  names = new Map((await api('GET', '/api/contacts')).contacts.map((c) => [c.e164, c.name]));
+  await loadFormat();
+  if (!view) setView(null, 'Select a conversation');
+  await loadContacts();
   await loadThreads();
   listen();
 }
 
 const mine = () => new Set(me.numbers.map((n) => n.e164));
 
+async function loadFormat() {
+  numberFormat = (await api('GET', '/api/settings')).displayFormat;
+  $('me').textContent = me.numbers.map((n) => `${n.flag || ''} ${pretty(n.e164)}`).join('  ·  ');
+}
+
+async function loadContacts() {
+  contacts = (await api('GET', '/api/contacts')).contacts;
+  names = new Map(contacts.map((c) => [c.e164, c.name]));
+}
+
+function setView(v, title) {
+  if (v !== view || v === 'chat') $('msgs').replaceChildren();
+  view = v;
+  if (v !== 'chat') peer = null;
+  $('peer').textContent = title;
+  $('msgs').classList.toggle('list', v !== 'chat');
+  $('send').hidden = $('callBtn').hidden = v !== 'chat';
+  $('msgs').setAttribute('role', v === 'chat' ? 'log' : 'region');
+  for (const id of ['text', 'sendBtn', 'callBtn']) $(id).disabled = v !== 'chat';
+  updateSave();
+}
+function updateSave() {
+  const c = contacts.find((x) => x.e164 === peer);
+  $('saveBtn').hidden = view !== 'chat' || !!c?.pinned;
+  $('saveBtn').textContent = c ? '👤 Edit contact' : '👤 Save contact';
+}
+
 async function loadThreads() {
-  all = (await api('GET', '/api/messages')).messages;
+  const all = (await api('GET', '/api/messages')).messages;
   const seen = new Map();
   for (const m of all) {
     if (m.group_id) continue;
     const other = mine().has(m.from_e164) ? m.to_e164 : m.from_e164;
     if (!seen.has(other)) seen.set(other, m);
   }
-  const box = $('threads');
-  box.replaceChildren();
-  for (const [other, m] of seen) {
-    const unread = !m.read_at && !mine().has(m.from_e164);
-    const b = el('button', { className: 'thread' + (other === peer ? ' on' : ''), onclick: () => open(other) });
-    if (other === peer) b.setAttribute('aria-current', 'true');
-    if (unread) b.append(el('span', { className: 'sr', textContent: 'Unread: ' }));
-    b.append(el('span', { textContent: (unread ? '● ' : '') + nameOf(other) }), el('small', { textContent: m.deleted_at ? '(deleted)' : (m.body || (m.rich?.card || m.rich?.carousel ? '🃏 Card' : '📎 Attachment')) }));
-    box.append(el('li', {}, b));
-  }
+  const items = [...seen].map(([other, m]) => ({ other, name: nameOf(other), on: other === peer, unread: !m.read_at && !mine().has(m.from_e164),
+    text: m.deleted_at ? '(deleted)' : (m.body || (m.rich?.card || m.rich?.carousel ? '🃏 Card' : '📎 Attachment')) }));
+  render($('threads'), items, (t) => t.other, (t) => {
+    const b = el('button', { className: 'thread' + (t.on ? ' on' : ''), onclick: () => open(t.other).catch((e) => alertBox(e.message)) });
+    if (t.on) b.setAttribute('aria-current', 'true');
+    if (t.unread) b.append(el('span', { className: 'sr', textContent: 'Unread: ' }));
+    b.append(el('span', { textContent: (t.unread ? '● ' : '') + t.name }), el('small', { textContent: t.text }));
+    return el('li', {}, b);
+  });
 }
 
 async function open(other) {
   peer = other;
-  $('peer').textContent = nameOf(other);
-  for (const id of ['text', 'sendBtn', 'callBtn']) $(id).disabled = false;
+  setView('chat', nameOf(other));
+  await loadChat();
+  await loadThreads();
+}
+
+async function loadChat() {
+  const other = peer;
+  if (view !== 'chat' || !other) return;
   const { messages } = await api('GET', '/api/messages?with=' + encodeURIComponent(other));
   if (peer !== other) return; // another conversation was opened meanwhile
-  const box = $('msgs');
-  box.replaceChildren();
-  for (const m of messages) {
-    const div = el('div', { className: 'm' + (mine().has(m.from_e164) ? ' out' : '') });
+  $('peer').textContent = nameOf(other);
+  const my = mine();
+  render($('msgs'), messages, (m) => m.id, (m) => {
+    const div = el('div', { className: 'm' + (my.has(m.from_e164) ? ' out' : '') });
     for (const a of m.media || []) {
       const url = `/api/media/${a.id}?token=${encodeURIComponent(token)}`;
       div.append(a.mime.startsWith('image/') ? el('img', { src: url, alt: a.name }) : el('a', { href: url, textContent: '📎 ' + a.name, target: '_blank', rel: 'noopener' }));
     }
     div.append(document.createTextNode(m.deleted_at ? '(deleted)' : m.body + (m.edited_at ? ' (edited)' : '')));
     if (m.rich && !m.deleted_at) div.append(renderRich(m.rich));
-    if (mine().has(m.from_e164)) div.append(el('small', { textContent: ' ' + ({ read: '✓✓ read', delivered: '✓✓ delivered', sent: '✓ sent' }[m.status] || '') }));
-    box.append(div);
-    if (!m.read_at && !mine().has(m.from_e164)) api('POST', `/api/messages/${m.id}/read`).catch(() => {});
-  }
-  loadThreads();
+    const reactions = Object.entries(m.reactions || {});
+    if (reactions.length) div.append(el('div', { textContent: reactions.map(([e, who]) => e + who.length).join(' ') }));
+    if (my.has(m.from_e164)) div.append(el('small', { textContent: ' ' + ({ read: '✓✓ read', delivered: '✓✓ delivered', sent: '✓ sent' }[m.status] || '') }));
+    return div;
+  });
+  if (document.hidden) return; // nobody is looking: keep it unread
+  for (const m of messages) if (!m.read_at && !my.has(m.from_e164)) api('POST', `/api/messages/${m.id}/read`).catch(() => {});
 }
 
 // RCS-style content: cards, quick replies, location, voice notes (all built with textContent, never innerHTML).
 const mapUrl = (lat, lng) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=16/${lat}/${lng}`;
 function renderRich(r) {
   const box = el('div');
-  const quick = (text) => api('POST', '/api/messages', { to: peer, body: text }).then(() => open(peer)).catch((e) => alertBox(e.message));
+  const quick = (text) => api('POST', '/api/messages', { to: peer, body: text }).then(() => refresh('messages')).catch((e) => alertBox(e.message));
   const cardBox = (c) => {
     const card = el('div', { className: 'rc' });
     if (c.mediaId) card.append(el('img', { src: `/api/media/${c.mediaId}?token=${encodeURIComponent(token)}`, alt: '' }));
@@ -152,40 +211,154 @@ $('send').onsubmit = async (ev) => {
   ev.preventDefault();
   const body = $('text').value.trim();
   if (!body || !peer) return;
-  try { await api('POST', '/api/messages', { to: peer, body }); $('text').value = ''; open(peer); }
+  try { await api('POST', '/api/messages', { to: peer, body }); $('text').value = ''; await refresh('messages'); }
   catch (e) { alertBox(e.data?.kind === 'emergency' ? '🚨 ' + e.message : e.message); }
 };
-$('callBtn').onclick = async () => {
-  try { const r = await api('POST', '/api/calls/click-to-call', { to: peer }); alertBox(r.message); }
+const callNumber = async (to) => {
+  try { const r = await api('POST', '/api/calls/click-to-call', { to }); alertBox(r.message); }
   catch (e) { alertBox(e.message + ' (Calling from the browser rings your LocalPhone app or desk phone first.)'); }
 };
-$('vmBtn').onclick = async () => {
-  const { voicemails } = await api('GET', '/api/voicemail');
-  const box = $('msgs');
-  box.replaceChildren();
-  peer = null; $('peer').textContent = 'Voicemail';
-  for (const id of ['text', 'sendBtn', 'callBtn']) $(id).disabled = true;
-  $('peer').focus();
-  for (const v of voicemails) {
-    const audio = el('audio', { controls: true, src: `/api/voicemail/${v.id}/audio?token=${encodeURIComponent(token)}`, preload: 'none' });
-    audio.setAttribute('aria-label', `Voicemail from ${v.fromDisplay}`);
-    audio.onplay = () => api('POST', `/api/voicemail/${v.id}/heard`).catch(() => {});
-    box.append(el('div', { className: 'm' }, el('b', { textContent: `${v.fromDisplay} · ${v.duration_s}s` }), el('br'), audio, el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' })));
-  }
-  if (!voicemails.length) box.append(el('div', { className: 'm', textContent: 'No voicemail.' }));
-};
+$('callBtn').onclick = () => callNumber(peer);
 
+// ---------- contacts ----------
+let cdone = null; // runs after saving
+function editContact(c, after) {
+  const known = contacts.find((x) => x.e164 === c?.e164);
+  $('cdTitle').textContent = known ? 'Edit contact' : 'New contact';
+  $('cnum').value = c?.e164 || '';
+  $('cnum').readOnly = !!c?.e164;
+  $('cname').value = known?.name || c?.name || '';
+  $('cfav').checked = !!known?.favorite;
+  $('cerr').textContent = '';
+  cdone = { known, after };
+  $('cdlg').showModal();
+  (c?.e164 ? $('cname') : $('cnum')).focus();
+}
+$('ccancel').onclick = () => $('cdlg').close();
+$('cform').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const { known, after } = cdone;
+  try {
+    // keep what this page has no field for
+    await api('POST', '/api/contacts', { number: $('cnum').value.trim(), name: $('cname').value.trim(), favorite: $('cfav').checked, speedDial: known?.speedDial ?? null, ringtone: known?.ringtone ?? null });
+    $('cdlg').close();
+    await refresh('contacts');
+    after?.();
+  } catch (e) { $('cerr').textContent = e.message; }
+};
+$('saveBtn').onclick = () => editContact({ e164: peer });
+
+const btn = (text, label, onclick) => { const b = el('button', { className: 'ghost', textContent: text, onclick, title: label }); b.setAttribute('aria-label', label); return b; };
+function showContacts() {
+  render($('msgs'), [{ add: true }, ...contacts], (c) => c.e164 || 'add', (c) => {
+    if (c.add) return el('div', {}, el('button', { textContent: '+ New contact', onclick: () => editContact(null) }));
+    const row = el('div', { className: 'row' }, el('div', {}, `${c.pinned ? '✅ ' : c.favorite ? '⭐ ' : ''}${c.name}`, el('small', { textContent: `${c.flag || ''} ${pretty(c.e164)}` })),
+      btn('💬', `Text ${c.name}`, () => open(c.e164).catch((e) => alertBox(e.message))), btn('📞', `Call ${c.name}`, () => callNumber(c.e164)));
+    if (c.removable) row.append(btn('✏️', `Edit ${c.name}`, () => editContact(c)), btn('🗑️', `Delete ${c.name}`, async () => {
+      if (!confirm(`Delete ${c.name} from your contacts?`)) return;
+      try { await api('POST', '/api/contacts/remove', { e164: c.e164 }); await refresh('contacts'); } catch (e) { alertBox(e.message); }
+    }));
+    return row;
+  });
+}
+$('ctBtn').onclick = async () => { setView('contacts', 'Contacts'); $('peer').focus(); showContacts(); refresh('contacts').catch((e) => alertBox(e.message)); };
+
+// ---------- call history ----------
+const callText = (c) => {
+  if (c.live) return c.live === 'ringing' ? 'Ringing…' : 'In a call now';
+  const out = c.direction === 'out', s = c.durationS || 0;
+  if (c.result === 'answered') return `${out ? 'Outgoing' : 'Incoming'}, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  return { voicemail: 'Voicemail', busy: 'Busy', missed: out ? 'No answer' : 'Missed', dnd: out ? 'No answer' : 'Missed', blocked: 'Blocked', blocked_by_user: 'Blocked',
+    not_in_service: 'Not in service', invalid: 'Not in service' }[c.result] || (out ? 'Outgoing' : 'Incoming');
+};
+async function loadCalls() {
+  const { calls } = await api('GET', '/api/calls');
+  if (view !== 'calls') return;
+  const items = calls.map((c) => ({ ...c, saved: names.get(c.number) || null }));
+  render($('msgs'), items.length ? items : [{ none: true }], (c) => c.id || 'none', (c) => {
+    if (c.none) return el('div', { textContent: 'No calls yet.' });
+    const who = c.saved || c.name || pretty(c.number);
+    const row = el('div', { className: 'row' }, el('div', {}, `${c.live ? '🟢' : c.direction === 'out' ? '↗' : c.result === 'answered' ? '↙' : '📵'} ${who}`,
+      el('small', { textContent: `${callText(c)} · ${c.flag || ''} ${pretty(c.number)} · ${new Date(c.startedAt).toLocaleString()}` })));
+    if (c.number.startsWith('+')) {
+      row.append(btn('💬', `Text ${who}`, () => open(c.number).catch((e) => alertBox(e.message))), btn('📞', `Call ${who}`, () => callNumber(c.number)));
+      if (!c.saved) row.append(btn('👤+', `Save ${who} as a contact`, () => editContact({ e164: c.number, name: c.name })));
+    }
+    return row;
+  });
+}
+$('clBtn').onclick = () => { setView('calls', 'Calls'); $('peer').focus(); loadCalls().catch((e) => alertBox(e.message)); };
+
+// ---------- voicemail ----------
+async function loadVoicemail() {
+  const { voicemails } = await api('GET', '/api/voicemail');
+  if (view !== 'voicemail') return;
+  // heard_at is left out: pressing play must not rebuild the player
+  const items = voicemails.map((v) => ({ id: v.id, who: names.get(v.from_e164) || pretty(v.from_e164), duration_s: v.duration_s, transcript: v.transcript }));
+  render($('msgs'), items.length ? items : [{ none: true }], (v) => v.id || 'none', (v) => {
+    if (v.none) return el('div', { textContent: 'No voicemail.' });
+    const audio = el('audio', { controls: true, src: `/api/voicemail/${v.id}/audio?token=${encodeURIComponent(token)}`, preload: 'none' });
+    audio.setAttribute('aria-label', `Voicemail from ${v.who}`);
+    audio.onplay = () => api('POST', `/api/voicemail/${v.id}/heard`).catch(() => {});
+    return el('div', { className: 'm' }, el('b', { textContent: `${v.who} · ${v.duration_s}s` }), el('br'), audio, el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' }));
+  });
+}
+$('vmBtn').onclick = () => { setView('voicemail', 'Voicemail'); $('peer').focus(); loadVoicemail().catch((e) => alertBox(e.message)); };
+
+// ---------- live updates ----------
+async function refresh(what) {
+  const all = what === 'all';
+  if (what === 'settings') await loadFormat();
+  if (all || what === 'contacts' || what === 'settings') {
+    await loadContacts();
+    updateSave();
+    if (view === 'contacts') showContacts();
+  }
+  if (all || what === 'contacts' || what === 'settings' || what === 'messages') await Promise.all([loadThreads(), loadChat()]);
+  if (view === 'calls' && (all || what === 'contacts' || what === 'calls')) await loadCalls();
+  if (view === 'voicemail' && (all || what === 'contacts' || what === 'voicemail')) await loadVoicemail();
+}
+// Several changes at once = one reload.
+const waiting = new Set();
+let timer = null;
+function later(what) {
+  waiting.add(what);
+  timer ??= setTimeout(async () => {
+    const list = waiting.has('all') ? ['all'] : [...waiting];
+    waiting.clear(); timer = null;
+    for (const w of list) if (token) await refresh(w).catch(() => {}); // offline: the next update tries again
+  }, 100);
+}
+
+let live = false, poll = null, polled = 0;
+const notify = (title, body) => { if (window.Notification?.permission === 'granted') try { new Notification(title, { body }); } catch { /* not supported on this phone */ } };
+function ringing(d) {
+  const who = d && (names.get(d.from) || d.fromName || pretty(d.from));
+  $('ring').textContent = d ? `📞 ${who} is calling. Answer in the LocalPhone app or on your desk phone.` : '';
+  clearTimeout(ringing.off);
+  if (d) { notify('📞 Incoming call', who); ringing.off = setTimeout(() => ringing(null), 60_000); }
+}
 function listen() {
   es?.close();
   es = new EventSource('/api/events?token=' + encodeURIComponent(token));
-  es.addEventListener('message.new', (e) => {
-    const d = JSON.parse(e.data).data;
-    if (d.from === peer) open(peer); else loadThreads();
-    if (window.Notification?.permission === 'granted') new Notification(`💬 ${d.fromName}`, { body: d.body || 'Attachment' });
-  });
-  for (const t of ['voicemail.new', 'call.missed']) es.addEventListener(t, (e) => {
-    const d = JSON.parse(e.data).data;
-    if (window.Notification?.permission === 'granted') new Notification(t === 'voicemail.new' ? '📼 Voicemail' : '📵 Missed call', { body: d.fromDisplay });
-  });
+  const on = (type, fn) => es.addEventListener(type, (e) => fn(JSON.parse(e.data).data));
+  on('ready', () => { live = true; later('all'); }); // also after a lost connection: load what we missed
+  es.onerror = () => { live = false; if (es.readyState === EventSource.CLOSED && token) setTimeout(() => { if (token && es.readyState === EventSource.CLOSED) listen(); }, 5000); };
+  on('sync', (d) => later(d.what));
+  on('message.new', (d) => { later('messages'); if (!d.muted && (document.hidden || d.from !== peer)) notify(`💬 ${names.get(d.from) || d.fromName}`, d.body || 'Attachment'); });
+  on('message.status', () => later('messages'));
+  on('message.updated', () => later('messages'));
+  on('call.incoming', (d) => { ringing(d); later('calls'); });
+  on('call.answered', () => { ringing(null); later('calls'); });
+  on('call.missed', (d) => { ringing(null); later('calls'); notify('📵 Missed call', nameOf(d.from)); });
+  on('voicemail.new', (d) => { later('voicemail'); notify('📼 Voicemail', nameOf(d.from)); });
+  // Safety net: if a proxy blocks the live connection, ask every 5 seconds instead.
+  clearInterval(poll);
+  poll = setInterval(() => {
+    if (document.hidden || Date.now() - polled < (live ? 60_000 : 5_000)) return;
+    polled = Date.now();
+    later('all');
+  }, 1000);
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && token) later('all'); });
 show().catch((e) => { if (token) alertBox(e.message); }); // a wrong login already logs out; a network error must not

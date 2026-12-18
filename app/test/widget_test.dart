@@ -10,14 +10,23 @@ void main() {
   final api = Api('http://localhost:1', null);
 
   test('numbers are shown in international and local form', () {
-    api.localFormat = false;
+    api.numberFormat = 'international';
     expect(api.pretty('+12025550142'), '+1 (202) 555-0142');
     expect(api.pretty('+447700900123'), '+44 7700 900123');
     expect(api.pretty('+442079460123'), '+44 20 7946 0123');
-    api.localFormat = true;
+    api.numberFormat = 'local';
     expect(api.pretty('+12025550142'), '(202) 555-0142');
     expect(api.pretty('+447700900123'), '07700 900123');
-    api.localFormat = false;
+    expect(api.pretty('+441214960123'), '0121 496 0123');
+    expect(api.pretty('+441632960123'), '01632 960123');
+    expect(api.pretty('+443069990123'), '0306 999 0123');
+    expect(api.pretty('+448081570123'), '0808 157 0123');
+    // Automatic: your own country without the country code, others with it.
+    api.numberFormat = 'auto';
+    api.me = LpUser(1, 'u', 'U', 'GB', 'user', []);
+    expect(api.pretty('+442896496123'), '028 9649 6123');
+    expect(api.pretty('+12025550142'), '+1 (202) 555-0142');
+    api.me = null;
   });
 
   testWidgets('login screen meets tap-size and label guidelines', (t) async {

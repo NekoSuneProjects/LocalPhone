@@ -39,14 +39,14 @@ class LpUser {
 
 /// What the server decided about a dialed number (see server /api/dial/check).
 class DialResult {
-  final String kind; // internal | support | echo | voicemail | emergency | invalid
+  final String kind; // internal | support | echo | voicemail | conference | emergency | invalid
   final String? e164;
   final String? display;
   final String? name;
   final String? message;
   DialResult(this.kind, this.e164, this.display, this.name, this.message);
   factory DialResult.fromJson(Map<String, dynamic> j) => DialResult(j['kind'], j['e164'], j['display'], j['name'], j['message']);
-  bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail';
+  bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail' || kind == 'conference';
 }
 
 /// The global LocalPhone server: what the app uses unless the user switches to their own server.
@@ -98,19 +98,17 @@ class Api {
 
   // ---- names + number format for the whole app ----
   List<Map<String, dynamic>> contactList = [];
-  bool localFormat = false;
+  String numberFormat = 'auto'; // auto | international | local
   Map<String, dynamic>? contactFor(String e164) => contactList.where((c) => c['e164'] == e164).firstOrNull;
 
-  /// +1 (202) 555-0142 / +44 7700 900123, or the local form if the user prefers it.
+  /// Numbers of your own country the way people write them there, others with the country code (Settings can change this).
+  /// 07700 900123 / +44 7700 900123, 020 7946 0123 / +44 20 7946 0123, (202) 555-0142 / +1 (202) 555-0142.
   String pretty(String e164) {
+    bool local(String country) => numberFormat == 'local' || (numberFormat == 'auto' && me?.country == country);
     final us = RegExp(r'^\+1(\d{3})(\d{3})(\d{4})$').firstMatch(e164);
-    if (us != null) return '${localFormat ? '' : '+1 '}(${us[1]}) ${us[2]}-${us[3]}';
-    final gb = RegExp(r'^\+44(20|113|161|\d{4})(\d+)$').firstMatch(e164);
-    if (gb != null) {
-      final rest = gb[2]!;
-      final tail = gb[1]!.length == 4 ? rest : '${rest.substring(0, rest.length - 4)} ${rest.substring(rest.length - 4)}';
-      return '${localFormat ? '0' : '+44 '}${gb[1]} $tail';
-    }
+    if (us != null) return '${local('US') ? '' : '+1 '}(${us[1]}) ${us[2]}-${us[3]}';
+    final gb = RegExp(r'^\+44(?:(2\d)(\d{4})(\d{4})|(1\d1|11\d|[389]\d\d)(\d{3})(\d{4})|(\d{4})(\d{6}))$').firstMatch(e164);
+    if (gb != null) return '${local('GB') ? '0' : '+44 '}${[for (var i = 1; i <= 8; i++) if (gb[i] != null) gb[i]].join(' ')}';
     return e164;
   }
 
@@ -128,7 +126,7 @@ class Api {
     try {
       data = res.body.isEmpty ? {} : jsonDecode(res.body) as Map<String, dynamic>;
     } catch (_) {
-      throw ApiException(res.statusCode, 'That address is not a LocalPhone server.', const {});
+      throw ApiException(res.statusCode, res.statusCode >= 500 ? 'The server has a problem (error ${res.statusCode}). Try again in a moment.' : 'That address is not a LocalPhone server.', const {});
     }
     if (res.statusCode >= 400) throw ApiException(res.statusCode, data['error'] ?? 'Error ${res.statusCode}', data);
     return data;
@@ -152,7 +150,7 @@ class Api {
     token = null;
     me = null;
     contactList = [];
-    localFormat = false;
+    numberFormat = 'auto';
     await _save();
   }
 
@@ -197,7 +195,7 @@ class Api {
   // ---- settings / safety ----
   Future<Map<String, dynamic>> settings() async {
     final s = await _req('GET', '/api/settings');
-    localFormat = s['displayFormat'] == 'local';
+    numberFormat = s['displayFormat'] as String? ?? 'auto';
     return s;
   }
   Future<List<Map<String, dynamic>>> directory(String q) async =>
@@ -228,7 +226,7 @@ class Api {
   Future<void> deleteHoldMusic(String name) => _req('POST', '/api/admin/hold-music/delete', {'name': name});
   Future<Map<String, dynamic>> saveSettings(Map<String, dynamic> patch) async {
     final s = await _req('POST', '/api/settings', patch);
-    localFormat = s['displayFormat'] == 'local';
+    numberFormat = s['displayFormat'] as String? ?? 'auto';
     return s;
   }
   Future<void> block(String number) => _req('POST', '/api/blocks', {'number': number});
@@ -274,6 +272,9 @@ class Api {
   Future<Map<String, dynamic>> createApiToken(String name) => _req('POST', '/api/tokens', {'name': name});
   Future<void> unregisterPush(String pushToken) => _req('POST', '/api/push/unregister', {'token': pushToken});
   Future<void> registerPush(String pushToken, String platform) => _req('POST', '/api/push/register', {'token': pushToken, 'platform': platform});
+
+  /// Every live event, for screens that are open on top of the home screen.
+  final live = StreamController<Map<String, dynamic>>.broadcast();
 
   http.Client? _live;
 

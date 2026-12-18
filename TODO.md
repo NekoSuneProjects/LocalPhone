@@ -60,7 +60,7 @@ Admins can switch the network's number format in the config; users may also pick
   | Country | Code | Fictional range (example) | Display |
   |---|---|---|---|
   | US/Canada | +1 | `(AAA) 555-0100`–`0199` | `+1 (AAA) 555-01XX` |
-  | UK | +44 | London `020 7946 0000`–`0999`, mobile `07700 900000`–`900999`, also `0113 496 0xxx`, `0161 496 0xxx`, `01632 960xxx` | `+44 7700 900XXX` |
+  | UK | +44 | London `020 7946 0000`–`0999`, mobile `07700 900000`–`900999`, also `0113 496 0xxx`, `0161 496 0xxx` and other cities, `0306 999 0xxx`, `0808 157 0xxx` (`01632` retired: not a real area) | `+44 7700 900XXX` |
   | Australia | +61 | ACMA fictional ranges (check the current list) | `+61 ...` |
   | Others | +XX | Research the regulator's fiction range; **if none exists, don't enable the country** (or use an obviously fake internal prefix) | |
 - [x] UK support line: `+44 7700 900000` (reserved) + short code `150`/`0`

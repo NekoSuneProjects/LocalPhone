@@ -83,40 +83,7 @@ class ContactsScreenState extends State<ContactsScreen> {
   }
 
   Future<void> _edit([Map<String, dynamic>? c]) async {
-    final number = TextEditingController(text: c?['e164']);
-    final name = TextEditingController(text: c?['name']);
-    var fav = c?['favorite'] == true;
-    var tone = Sounds.ringtones.containsKey(c?['ringtone']) ? c!['ringtone'] as String : '';
-    final speed = TextEditingController(text: c?['speedDial']?.toString() ?? '');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, set) => AlertDialog(
-        title: Text(c == null ? 'New contact' : 'Edit contact'),
-        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: number, enabled: c == null, decoration: const InputDecoration(labelText: 'LocalPhone number')),
-          TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
-          TextField(controller: speed, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Speed dial (2-9, optional)')),
-          SwitchListTile(value: fav, onChanged: (v) => set(() => fav = v), title: const Text('Favorite (rings during Do Not Disturb)')),
-          DropdownButtonFormField<String>(
-            initialValue: tone,
-            decoration: const InputDecoration(labelText: 'Ringtone'),
-            items: [const DropdownMenuItem(value: '', child: Text('Default')), for (final r in Sounds.ringtones.entries) DropdownMenuItem(value: r.key, child: Text(r.value))],
-            onChanged: (v) => tone = v ?? '',
-          ),
-        ])),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
-        ],
-      )),
-    );
-    if (ok != true) return;
-    try {
-      await widget.api.saveContact(number.text, name.text, favorite: fav, speedDial: int.tryParse(speed.text), ringtone: tone.isEmpty ? null : tone);
-      reload();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    }
+    if (await editContact(context, widget.api, c)) reload();
   }
 
   IconData _callIcon(Map<String, dynamic> c) {
@@ -125,6 +92,7 @@ class ContactsScreenState extends State<ContactsScreen> {
   }
 
   String _result(Map<String, dynamic> c) {
+    if (c['live'] != null) return c['live'] == 'ringing' ? 'Ringing…' : 'In a call now';
     final out = c['direction'] == 'out';
     final secs = (c['durationS'] as num?)?.toInt() ?? 0;
     return switch (c['result']) {
@@ -193,7 +161,11 @@ class ContactsScreenState extends State<ContactsScreen> {
                   leading: ExcludeSemantics(child: Icon(_callIcon(c), color: _callIcon(c) == Icons.call_missed ? Colors.red : null)),
                   title: Text(widget.api.contactFor(c['number'])?['name'] ?? c['name'] ?? c['display']),
                   subtitle: Text('${_result(c)} • ${c['flag'] ?? ''} ${widget.api.pretty(c['number'])} • ${DateTime.fromMillisecondsSinceEpoch(c['startedAt']).toLocal().toString().substring(0, 16)}'),
-                  trailing: IconButton(tooltip: 'Call back', icon: const Icon(Icons.call), onPressed: () => _call(c['number'])),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if ((c['number'] as String).startsWith('+') && widget.api.contactFor(c['number']) == null)
+                      IconButton(tooltip: 'Save contact', icon: const Icon(Icons.person_add_alt), onPressed: () => _edit({'e164': c['number'], 'name': c['name']})),
+                    IconButton(tooltip: 'Call back', icon: const Icon(Icons.call), onPressed: () => _call(c['number'])),
+                  ]),
                 ),
             ]),
           ),
@@ -201,5 +173,46 @@ class ContactsScreenState extends State<ContactsScreen> {
         floatingActionButton: FloatingActionButton(heroTag: 'contact', tooltip: 'New contact', onPressed: () => _edit(), child: const Icon(Icons.person_add)),
       ),
     );
+  }
+}
+
+/// Add or change a contact. `c` can be only a number ({'e164': ...}). True if it was saved.
+Future<bool> editContact(BuildContext context, Api api, [Map<String, dynamic>? c]) async {
+  final number = TextEditingController(text: c?['e164']);
+  final name = TextEditingController(text: c?['name']);
+  var fav = c?['favorite'] == true;
+  var tone = Sounds.ringtones.containsKey(c?['ringtone']) ? c!['ringtone'] as String : '';
+  final speed = TextEditingController(text: c?['speedDial']?.toString() ?? '');
+  final known = c != null && api.contactFor(c['e164'] ?? '') != null;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(builder: (ctx, set) => AlertDialog(
+      title: Text(known ? 'Edit contact' : 'New contact'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(controller: number, enabled: c == null, decoration: const InputDecoration(labelText: 'LocalPhone number')),
+        TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
+        TextField(controller: speed, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Speed dial (2-9, optional)')),
+        SwitchListTile(value: fav, onChanged: (v) => set(() => fav = v), title: const Text('Favorite (rings during Do Not Disturb)')),
+        DropdownButtonFormField<String>(
+          initialValue: tone,
+          decoration: const InputDecoration(labelText: 'Ringtone'),
+          items: [const DropdownMenuItem(value: '', child: Text('Default')), for (final r in Sounds.ringtones.entries) DropdownMenuItem(value: r.key, child: Text(r.value))],
+          onChanged: (v) => tone = v ?? '',
+        ),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+      ],
+    )),
+  );
+  if (ok != true) return false;
+  try {
+    await api.saveContact(number.text, name.text, favorite: fav, speedDial: int.tryParse(speed.text), ringtone: tone.isEmpty ? null : tone);
+    await api.contacts();
+    return true;
+  } catch (e) {
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    return false;
   }
 }

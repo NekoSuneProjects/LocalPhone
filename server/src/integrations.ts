@@ -62,7 +62,7 @@ export function createIntegrations(h: IntegrationHelpers) {
 
   // ----- user webhooks (Home Assistant webhook triggers, Node-RED, ...) -----
   h.onEvent((ev) => {
-    if (!ev.recipientUserId || ev.type === 'typing') return;
+    if (!ev.recipientUserId || ev.type === 'typing' || ev.type === 'sync') return;
     const url = h.settingsFor(ev.recipientUserId).webhookUrl;
     if (!url) return;
     void (async () => {
@@ -143,17 +143,19 @@ ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input typ
     ['POST', /^\/api\/calls\/click-to-call$/, async (ctx) => {
       const u = h.requireUser(ctx);
       const esl = h.esl();
-      if (!esl) throw new HttpError(503, 'Calling server not connected');
+      if (!esl) throw new HttpError(409, 'The calling server is not connected');
       const r = numbering.resolveDial(String(ctx.body.to ?? ''), u.country);
       if (r.kind === 'emergency') throw new HttpError(403, r.message, { kind: 'emergency' });
       if (r.kind === 'invalid') throw new HttpError(400, 'Not a LocalPhone number');
       const me = h.userNumbers(u.id)[0];
       if (!me) throw new HttpError(400, 'You have no number');
       const myDigits = me.e164.slice(1);
-      const target = r.kind === 'voicemail' ? '*86' : r.e164.slice(1);
+      const target = r.kind === 'voicemail' ? '*86' : r.kind === 'conference' ? r.e164 : r.e164.slice(1);
       const vars = `{origination_caller_id_number=${target},origination_caller_id_name=LocalPhone callback,lp_from=${me.e164},ignore_early_media=true}`;
       const reply = await esl.api(`originate ${vars}user/${myDigits}@${h.config.sipDomain} ${target} XML localphone`);
-      if (!reply.startsWith('+OK')) throw new HttpError(502, `Call failed: ${reply.trim().slice(0, 100)}`);
+      // 409, not 502: Cloudflare and other proxies replace 502 answers with their own page, which hides the reason
+      if (!reply.startsWith('+OK')) throw new HttpError(409, /USER_NOT_REGISTERED/.test(reply) ? 'None of your phones is connected for calls. Open the LocalPhone app and wait for the green phone icon.'
+        : /NO_ANSWER|CALL_REJECTED|ORIGINATOR_CANCEL/.test(reply) ? 'Your phone was not answered' : `Call failed: ${reply.trim().slice(0, 100)}`);
       return { ok: true, message: `Your phone will ring, then it connects to ${'display' in r ? r.display : target}.` };
     }],
   ];

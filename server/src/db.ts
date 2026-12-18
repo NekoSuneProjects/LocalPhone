@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -193,6 +194,10 @@ export function openDb(path: string): Db {
   ]) {
     try { db.exec(sql); } catch { /* already there */ }
   }
+  // Once: 'international' used to be the default and was saved along with any other setting. Move everybody to the new default.
+  if (db.prepare("INSERT OR IGNORE INTO kv (key, value) VALUES ('display_format_auto', '1')").run().changes) {
+    db.exec("UPDATE user_settings SET json = json_set(json, '$.displayFormat', 'auto') WHERE json_extract(json, '$.displayFormat') = 'international'");
+  }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_extension ON users(extension) WHERE extension IS NOT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_group ON messages(group_id, created_at)');
   return db;
@@ -257,6 +262,26 @@ export function claimNumber(db: Db, e164: string, userId: number, primary: boole
     .prepare(`INSERT INTO numbers (e164, user_id, kind, is_primary, created_at) VALUES (?, ?, 'user', ?, ?) ON CONFLICT DO NOTHING`)
     .run(e164, userId, primary ? 1 : 0, now);
   return ins.changes === 1;
+}
+
+/**
+ * Give a number's owner another number and take everything along: texts, calls, voicemail, groups, other people's contacts.
+ * `to` must be free. The phone login is made again by the app (desk phones need the new one typed in). Returns files to delete.
+ */
+export function renumber(db: Db, from: string, to: string): string[] {
+  const files = purgeNumber(db, to); // leftovers of an earlier owner
+  db.prepare('DELETE FROM numbers WHERE e164 = ?').run(to);
+  const sip = db.prepare('SELECT vm_pin FROM sip_accounts WHERE e164 = ?').get(from) as { vm_pin: string } | undefined;
+  db.prepare('DELETE FROM sip_accounts WHERE e164 = ?').run(from);
+  db.prepare('UPDATE numbers SET e164 = ? WHERE e164 = ?').run(to, from);
+  if (sip) db.prepare('INSERT INTO sip_accounts (e164, a1_hash, vm_pin, updated_at) VALUES (?, ?, ?, ?)').run(to, randomBytes(16).toString('hex'), sip.vm_pin, Date.now());
+  for (const [table, col] of [['messages', 'from_e164'], ['messages', 'to_e164'], ['call_logs', 'from_e164'], ['call_logs', 'to_e164'], ['voicemails', 'from_e164'], ['voicemails', 'to_e164'],
+    ['contacts', 'e164'], ['thread_settings', 'peer'], ['scheduled_messages', 'from_e164'], ['scheduled_messages', 'to_raw'], ['reports', 'e164'], ['tickets', 'user_e164'],
+    ['group_members', 'e164'], ['blocked_numbers', 'e164']]) {
+    db.prepare(`UPDATE OR REPLACE ${table} SET ${col} = ? WHERE ${col} = ?`).run(to, from);
+  }
+  db.prepare("UPDATE user_settings SET json = json_set(json, '$.forwardTo', ?) WHERE json_extract(json, '$.forwardTo') = ?").run(to, from);
+  return files;
 }
 
 export function seedSystemNumber(db: Db, e164: string, label: string) {

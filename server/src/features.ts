@@ -204,7 +204,10 @@ export function createFeatures(h: Helpers) {
           const outgoing = mine.includes(c.from_e164);
           const other = outgoing ? c.to_e164 : c.from_e164;
           return { id: c.id, direction: outgoing ? 'out' : 'in', number: other, display: numbering.display(other), name: h.ownerOf(other)?.display_name ?? null,
-            result: c.result, startedAt: c.started_at, durationS: c.duration_s ?? null, flag: flagOf(other) };
+            result: c.result, startedAt: c.started_at, answeredAt: c.answered_at ?? null,
+            // what is happening right now (the time limits catch calls that were cut off by a server restart)
+            live: c.ended_at ? null : c.result === 'answered' && c.answered_at > Date.now() - 12 * 3600_000 ? 'active' : c.result === 'dialed' && c.started_at > Date.now() - 120_000 ? 'ringing' : null,
+            durationS: c.duration_s ?? null, flag: flagOf(other) };
         }),
       };
     }],

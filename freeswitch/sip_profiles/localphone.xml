@@ -36,7 +36,7 @@
     <param name="local-network-acl" value="localnet.auto"/>
     <!-- WebRTC (apps) -->
     <param name="wss-binding" value=":7443"/>
-    <!-- Plain WS for a TLS reverse proxy (Caddy: wss://phone.example.org/sip -> :5066). Bind to localhost only. -->
+    <!-- Plain WS, only for testing with ws:// on this machine. A web proxy must use 7443: calls marked "WSS" are dropped here. -->
     <param name="ws-binding" value="127.0.0.1:5066"/>
     <param name="tls-cert-dir" value="$${certs_dir}"/>
     <!-- Where to send sound: a public address if the phone has one, else its address on the home network or VPN -->

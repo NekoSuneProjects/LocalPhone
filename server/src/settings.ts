@@ -23,7 +23,7 @@ export interface UserSettings {
   /** Show me in the opt-in number directory. */
   listed: boolean;
   /** App display preference. */
-  displayFormat: 'international' | 'local';
+  displayFormat: 'auto' | 'international' | 'local'; // auto = numbers of your own country the way people write them there
   /** POST every event here (e.g. a Home Assistant webhook). */
   webhookUrl: string | null;
 }
@@ -31,7 +31,7 @@ export interface UserSettings {
 export const DEFAULT_SETTINGS: UserSettings = {
   dnd: false, dndFrom: null, dndTo: null, utcOffsetMinutes: 0, dndAllowFavorites: true,
   forwardTo: null, ringSeconds: 25, recordCalls: false, autoReply: null,
-  notifyPlatforms: null, listed: false, displayFormat: 'international', webhookUrl: null,
+  notifyPlatforms: null, listed: false, displayFormat: 'auto', webhookUrl: null,
 };
 
 export function getSettings(db: Db, userId: number): UserSettings {
@@ -83,7 +83,7 @@ export function mergeSettings(current: UserSettings, patch: any, validForward: (
     s.webhookUrl = v;
   }
   if ('displayFormat' in patch) {
-    if (!['international', 'local'].includes(patch.displayFormat)) throw new HttpError(400, 'displayFormat: international or local');
+    if (!['auto', 'international', 'local'].includes(patch.displayFormat)) throw new HttpError(400, 'displayFormat: auto, international or local');
     s.displayFormat = patch.displayFormat;
   }
   return s;

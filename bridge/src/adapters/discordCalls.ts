@@ -65,7 +65,7 @@ export class DiscordCalls {
       return '❌ You need a LocalPhone number first: use /register or /link.';
     }
     const from = me.numbers[0]!;
-    const target = check.kind === 'internal' ? digits(check.e164!) : check.kind === 'voicemail' ? '*86' : digits(check.e164!);
+    const target = check.kind === 'internal' ? digits(check.e164!) : check.kind === 'voicemail' ? '*86' : check.kind === 'conference' ? check.e164! : digits(check.e164!);
 
     const bridge = new VoiceBridge(channel, [i.user.id, ...channel.members.filter((m) => !m.user.bot).map((m) => m.id)]);
     const entry: Active = { bridge, label: check.text.replace('📞 Calling ', '').replace('…', ''), startedBy: i.user.id };
