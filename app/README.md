@@ -8,7 +8,7 @@ cd app
 flutter pub get
 flutter run -d windows     # or: -d linux, or an Android device
 ```
-The app uses the global server, `https://phone.nekosunevr.co.uk`. People who host LocalPhone themselves turn on **Use my own server** on the login screen and enter their address. To build an app with another global address: `--dart-define=LOCALPHONE_URL=https://phone.example.org`.
+The app uses the global server, `https://localphone.nekosunevr.co.uk`. People who host LocalPhone themselves turn on **Use my own server** on the login screen and enter their address. To build an app with another global address: `--dart-define=LOCALPHONE_URL=https://phone.example.org`.
 
 ### Android
 Permissions are already in the manifest. The global server uses `https://`. Plain `http://` is allowed too, so an own server on a home network works without a certificate; use `https://` for anything reachable from the internet.

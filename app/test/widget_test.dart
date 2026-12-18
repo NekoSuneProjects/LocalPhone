@@ -50,10 +50,19 @@ void main() {
     }
   });
 
+  test('apps that saved the old global address move to the new one and stay logged in', () async {
+    SharedPreferences.setMockInitialValues({'baseUrl': 'https://phone.nekosunevr.co.uk', 'token': 't1'});
+    final moved = await Api.load();
+    expect(moved.baseUrl, 'https://localphone.nekosunevr.co.uk');
+    expect(moved.token, 't1');
+    SharedPreferences.setMockInitialValues({'baseUrl': 'https://my.example.org', 'token': 't2'});
+    expect((await Api.load()).baseUrl, 'https://my.example.org');
+  });
+
   testWidgets('starts on the global server; the switch asks for an own server', (t) async {
     SharedPreferences.setMockInitialValues({});
     final fresh = await Api.load();
-    expect(fresh.baseUrl, 'https://phone.nekosunevr.co.uk');
+    expect(fresh.baseUrl, 'https://localphone.nekosunevr.co.uk');
     await t.pumpWidget(MaterialApp(home: LoginScreen(api: fresh, onLoggedIn: () {})));
     expect(find.text('Server address'), findsNothing);
     await t.tap(find.text('Use my own server'));
@@ -62,7 +71,7 @@ void main() {
     await t.tap(find.text('Log in'));
     await t.pump();
     expect(find.textContaining('Enter the address of your server'), findsOneWidget);
-    expect(fresh.baseUrl, 'https://phone.nekosunevr.co.uk');
+    expect(fresh.baseUrl, 'https://localphone.nekosunevr.co.uk');
   });
 
   testWidgets('carousel shows every card and quick replies work', (t) async {

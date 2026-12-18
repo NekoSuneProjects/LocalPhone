@@ -1,6 +1,6 @@
 ﻿# Build LocalPhone for Windows (zip + installer) and Android on a Windows machine.
 #   powershell -ExecutionPolicy Bypass -File tools\build-app.ps1 -Url https://phone.example.org
-#   -Url        global server address (default: https://phone.nekosunevr.co.uk; users can switch to their own)
+#   -Url        global server address (default: https://localphone.nekosunevr.co.uk; users can switch to their own)
 #   -Version    e.g. 1.2.0 (default: the one in app\pubspec.yaml)
 #   -Skip       android or windows
 # Needs: Flutter SDK, Visual Studio (Desktop C++), Android SDK, and Inno Setup 6 for the installer.

@@ -1,8 +1,9 @@
 # Changelog
 
-## Website
+## 1.0.3
 
 ### New
+- New address: https://localphone.nekosunevr.co.uk. The apps switch to it by themselves and you stay logged in
 - Homepage at /, with log in (/login) and sign up (/signup). The web app moved to /app
 - Terms (/tos) and Privacy Policy (/privacy)
 
@@ -11,6 +12,7 @@
 ### New
 - Credits: see your balance in Settings. Nothing costs credits yet, all calls are still free
 - Android: earn credits by watching an ad, if your server has this switched on. Ads only play when you ask for one
+- New logo
 
 ## 1.0.1
 

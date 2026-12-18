@@ -1,6 +1,6 @@
 {
   "name": "localphone-server",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "LocalPhone core server: internal-only numbers, support line, emergency blocking, accounts, texting.",

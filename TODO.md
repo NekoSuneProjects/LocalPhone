@@ -372,7 +372,7 @@ Things only the owner can do:
 - [ ] Android signing key as repository secrets (app/README.md). Keep a backup: without it, installed apps can never be updated
 - [ ] Optional: Firebase project (`GOOGLE_SERVICES_JSON` secret + server key). Without it, Android users turn on Settings > Stay connected
 - [ ] Optional: Discord bot token
-- [ ] Put the global server online at `https://phone.nekosunevr.co.uk` (the app's default; people can switch to their own server on the login screen)
+- [ ] Put the global server online at `https://localphone.nekosunevr.co.uk` (the app's default; people can switch to their own server on the login screen)
 - [ ] Privacy policy page (app stores require one: the app uses microphone, camera, location and stores messages)
 
 Live test with two phones/PCs, on different networks (Wi-Fi and mobile data):

@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/app"
 VERSION="${VERSION:-$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)}"
 FLAGS=(--release "--build-name=$VERSION" "--build-number=${BUILD:-1}")
-if [ -n "${LOCALPHONE_URL:-}" ]; then FLAGS+=("--dart-define=LOCALPHONE_URL=$LOCALPHONE_URL"); fi   # default: https://phone.nekosunevr.co.uk
+if [ -n "${LOCALPHONE_URL:-}" ]; then FLAGS+=("--dart-define=LOCALPHONE_URL=$LOCALPHONE_URL"); fi   # default: https://localphone.nekosunevr.co.uk
 flutter pub get
 flutter analyze
 flutter test

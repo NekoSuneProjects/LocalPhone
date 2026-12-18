@@ -59,7 +59,10 @@ class DialResult {
 
 /// The global LocalPhone server: what the app uses unless the user switches to their own server.
 /// Can be changed at build time: flutter build ... --dart-define=LOCALPHONE_URL=https://phone.example.org
-const defaultServer = String.fromEnvironment('LOCALPHONE_URL', defaultValue: 'https://phone.nekosunevr.co.uk');
+const defaultServer = String.fromEnvironment('LOCALPHONE_URL', defaultValue: 'https://localphone.nekosunevr.co.uk');
+
+/// The global server's address up to 1.0.2. Apps that saved it move to the new one and stay logged in.
+const _oldServer = 'https://phone.nekosunevr.co.uk';
 
 /// What people type ("phone.example.org", "192.168.1.5:8787") as a full address. Null if it can't be one.
 /// Without http(s):// in front: https for names, http for home network addresses (they rarely have a certificate).
@@ -86,7 +89,8 @@ class Api {
 
   static Future<Api> load() async {
     final p = await SharedPreferences.getInstance();
-    return Api(p.getString('baseUrl') ?? defaultServer, p.getString('token'));
+    final saved = p.getString('baseUrl');
+    return Api(saved == null || saved == _oldServer ? defaultServer : saved, p.getString('token'));
   }
 
   Future<void> _save() async {
