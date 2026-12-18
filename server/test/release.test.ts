@@ -76,7 +76,7 @@ test('a recycled number never exposes the previous owner', async () => {
   assert.notEqual(fresh.data.password, old.data.password);
 });
 
-test('releasing an extra number cuts off its SIP login, and reuse purges its texts', async () => {
+test('giving up an extra number cuts off its SIP login, and nobody gets it again', async () => {
   const a = await reg('rel1');
   const b = await reg('rel2');
   const extra = (await call('POST', '/api/numbers/generate', {}, a.token)).data.e164;
@@ -85,8 +85,7 @@ test('releasing an extra number cuts off its SIP login, and reuse purges its tex
   assert.equal((await call('POST', '/api/numbers/release', { e164: extra }, a.token)).status, 200);
   assert.equal((db.prepare('SELECT COUNT(*) n FROM sip_accounts WHERE e164 = ?').get(extra) as any).n, 0);
   db.prepare('UPDATE numbers SET released_at = 1 WHERE e164 = ?').run(extra);
-  assert.equal((await call('POST', '/api/numbers/claim', { e164: extra }, b.token)).status, 200);
-  assert.equal((await call('GET', `/api/messages?with=${encodeURIComponent(extra)}`, undefined, b.token)).data.messages.length, 0);
+  assert.equal((await call('POST', '/api/numbers/claim', { e164: extra }, b.token)).status, 409);
 });
 
 test('changing the password logs out old tokens; SIP login is shared by devices until reset', async () => {
@@ -375,4 +374,60 @@ test('support menu: keys work while the voice talks, and pressing nothing still 
   assert.ok(!xml.includes('application="speak"') && /play_and_get_digits" data="[^"]*'say:You have reached/.test(xml));
   const none = await fs({ section: 'dialplan', 'Caller-Destination-Number': 'lp-support-' });
   assert.ok(/lp-support-(vm|staff)/.test(none), none);
+});
+
+test('burning a number: a new one at once, the old one is gone for good, and only once every 30 days', async () => {
+  const a = await reg('burner');
+  const r = await call('POST', '/api/numbers/burn', {}, a.token);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.notEqual(r.data.e164, a.num);
+  const me = (await call('GET', '/api/me', undefined, a.token)).data;
+  assert.deepEqual(me.numbers.map((n: any) => [n.e164, n.primary]), [[r.data.e164, true]]);
+  assert.ok(me.newNumberAfter > Date.now() + 29 * 86400_000);
+  assert.equal((await call('POST', '/api/numbers/burn', {}, a.token)).status, 409);
+  db.prepare('UPDATE numbers SET released_at = 1 WHERE e164 = ?').run(a.num); // years later
+  assert.equal((await call('POST', '/api/numbers/claim', { e164: a.num }, a.token)).status, 409);
+  const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
+  assert.equal((await call('POST', '/api/admin/number/assign', { e164: a.num, username: 'burner' }, boss)).status, 409);
+  db.prepare("UPDATE users SET burned_at = ? WHERE username = 'burner'").run(Date.now() - 31 * 86400_000);
+  assert.equal((await call('POST', '/api/numbers/burn', {}, a.token)).status, 200);
+});
+
+test('staff flag scam numbers, admins verify business names', async () => {
+  const [bad, biz, c] = [await reg('scammer'), await reg('shop'), await reg('customer')];
+  const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
+  const look = async (x: typeof bad) => (await call('POST', '/api/dial/check', { input: x.num }, c.token)).data;
+  const flag = (token: string, warning: string | null) => call('POST', '/api/staff/flag', { number: bad.num, warning }, token);
+  assert.equal((await flag(c.token, 'scam')).status, 403);
+  db.prepare("UPDATE users SET role = 'staff' WHERE username = 'customer'").run();
+  assert.equal((await flag(c.token, 'nonsense')).status, 400);
+  assert.equal((await flag(c.token, 'scam')).status, 200);
+  assert.equal((await look(bad)).warning, 'scam');
+  assert.equal((await call('POST', '/api/numbers/burn', {}, bad.token)).status, 403, 'no escaping by changing numbers');
+  assert.ok((await fs({ section: 'dialplan', 'Caller-Destination-Number': c.num.slice(1), variable_sip_auth_username: bad.num.slice(1), 'Caller-Caller-ID-Name': 'Bob' })).includes('SCAM WARNING Bob'));
+  await flag(boss, null);
+  assert.equal((await look(bad)).warning, null);
+
+  const verify = (token: string, number: string, name: string) => call('POST', '/api/admin/verify', { number, name }, token);
+  assert.equal((await verify(c.token, biz.num, 'Neko Shop')).status, 403, 'admins only');
+  assert.equal((await verify(boss, biz.num, 'Neko Shop')).status, 200);
+  assert.equal((await verify(boss, bad.num, 'neko shop')).status, 409);
+  const info = await look(biz);
+  assert.deepEqual([info.name, info.verified], ['Neko Shop', true]);
+  const fake = (await call('POST', '/api/register', { username: 'faker', password: 'password123', displayName: 'Neko Shop \u2705' })).data;
+  assert.equal(fake.user.displayName, 'Neko Shop');
+});
+
+test('phones stop ringing when the call goes to voicemail', async () => {
+  const [a, b] = [await reg('vmring_a'), await reg('vmring_b')];
+  const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1) });
+  const at = (s: string) => xml.indexOf(s);
+  assert.ok(at('application="bridge"') < at('lp::voicemail') && at('lp::voicemail') < at('application="answer"') && at('lp::voicemail') > 0);
+  const stream = new AbortController();
+  const body = (await fetch(base + '/api/events', { headers: { authorization: `Bearer ${b.token}` }, signal: stream.signal })).body!.getReader();
+  setTimeout(() => app.handleFsEvent({ 'Event-Name': 'CUSTOM', 'Event-Subclass': 'lp::voicemail', 'lp-callee': b.num }), 50);
+  let text = '';
+  while (!text.includes('call.answered')) text += new TextDecoder().decode((await body.read()).value);
+  assert.ok(text.includes('"voicemail":true'));
+  stream.abort();
 });

@@ -100,6 +100,12 @@ class PushService {
         await Firebase.initializeApp();
         _firebase = true;
       } catch (_) {} // no google-services.json: only "Stay connected" can ring a closed app
+      // On from the start, so calls pop up while the app is closed. People can switch it off in Settings.
+      final p = await SharedPreferences.getInstance();
+      if (!_firebase && !stay.value && p.getBool('stayOffered') != true) {
+        await p.setBool('stayOffered', true);
+        await setStay(api, true).catchError((_) {});
+      }
       FlutterCallkitIncoming.onEvent.listen((e) {
         if (e?.event == Event.actionCallAccept) _answered();
         if (e?.event == Event.actionCallDecline || e?.event == Event.actionCallEnded) _onDecline?.call();
@@ -144,7 +150,10 @@ class PushService {
 
   /// Stop pushing this account's calls and texts to this phone.
   static Future<void> stop(Api api) async {
-    if (stay.value) await setStay(api, false).catchError((_) {});
+    if (stay.value) {
+      await setStay(api, false).catchError((_) {});
+      await (await SharedPreferences.getInstance()).remove('stayOffered'); // on again at the next login
+    }
     if (_token != null) await api.unregisterPush(_token!).catchError((_) {});
   }
 }

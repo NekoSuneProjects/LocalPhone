@@ -51,10 +51,11 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.api.live.add(ev);
       // "ready": connected again, so load everything missed. "sync": something changed, maybe on another device.
       if (type == 'ready') return _reload('all');
+      if (type == 'sync' && d['what'] == 'account') { _newNumber(); return; }
       if (type == 'sync') return _reload(d['what'] as String? ?? 'all');
       if (type == 'call.media') return widget.sip.remoteVideo((d['from'] as String).replaceFirst('+', ''), d['video'] != 'off');
       if (type == 'call.incoming' || type == 'call.answered') _reload('calls');
-      if (type == 'call.incoming') { PushService.ring(d).catchError((_) {}); return; } // app on screen: the SIP connection handles ringing
+      if (type == 'call.incoming') { PushService.ring({...d, if (widget.api.contactFor('${d['from']}') != null && !'${d['fromName']}'.startsWith('⚠️')) 'fromName': widget.api.nameOf('${d['from']}')}).catchError((_) {}); return; } // app on screen: the SIP connection handles ringing
       // Answered on another device, or the caller gave up: stop ringing here.
       if ((type == 'call.answered' || type == 'call.missed') && widget.sip.current == null) PushService.callEnded().catchError((_) {});
       if (type == 'call.answered') return;
@@ -82,6 +83,19 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _who(Map<String, dynamic> d) => '${d['from']}'.startsWith('+') ? widget.api.nameOf(d['from']) : '${d['fromDisplay']}';
+
+  /// Our number was swapped for a new one, maybe on another device: log in to calls with the new one.
+  Future<void> _newNumber() async {
+    final old = widget.api.me?.primary?.e164;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    try {
+      await widget.api.refreshMe();
+      if (widget.api.me?.primary?.e164 == old) return;
+      await SipService.saveCredentials(await widget.api.sipCredentials());
+      await widget.sip.connect(widget.api.me?.displayName ?? 'LocalPhone');
+    } catch (_) {/* the next start does it */}
+    _reload('all');
+  }
 
   /// Load a part again. Several changes at once = one reload.
   void _reload(String what) {

@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../api.dart';
+import 'trust.dart';
 import '../sip.dart';
 import '../sounds.dart';
 import 'emergency.dart';
@@ -29,6 +30,7 @@ class _CallScreenState extends State<CallScreen> {
   bool _bars = true; // buttons over a picture can be hidden with a tap
   bool _keypad = false;
   String _dtmf = '';
+  DialResult? _who; // checked business, or a number staff warned about
   String? _soundFor; // which call the current ring/ringback belongs to
   CallInfo? _waitingSeen;
   bool _wasConnected = false;
@@ -76,6 +78,10 @@ class _CallScreenState extends State<CallScreen> {
       _wasConnected = true;
     } else if (_soundFor != c.call.id) {
       _soundFor = c.call.id;
+      _who = null;
+      if (c.number.length >= 7) {
+        widget.api.dialCheck('+${c.number}').then((r) { if (mounted && sip.current == c) setState(() => _who = r); }).ignore();
+      }
       final digits = '+${c.number}';
       if (c.incoming) {
         Sounds.startRinging(perContact: widget.api.contactFor(digits)?['ringtone'] as String?, silent: widget.silent);
@@ -242,6 +248,11 @@ class _CallScreenState extends State<CallScreen> {
                     child: Text(c.title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 26, color: Colors.white))),
               ),
               const SizedBox(height: 8),
+              if (_who?.verified == true && _who?.warning == null)
+                Padding(padding: const EdgeInsets.only(bottom: 8), child: Chip(avatar: const TrustIcon(verified: true), label: Text('Verified business: ${_who!.name}'))),
+              if (_who?.warning != null)
+                Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Semantics(liveRegion: true, child: Card(color: Colors.red.shade900,
+                    child: Padding(padding: const EdgeInsets.all(12), child: Text('⚠️ ${warningText(_who!.warning!)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)))))),
               Text(_statusOf(c), style: const TextStyle(color: Colors.white70, fontSize: 16)),
               if (c.sharing)
                 const Padding(padding: EdgeInsets.only(top: 8), child: Chip(avatar: Icon(Icons.screen_share, size: 18), label: Text('You are sharing your screen'))),

@@ -151,7 +151,8 @@ ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input typ
       if (!me) throw new HttpError(400, 'You have no number');
       const myDigits = me.e164.slice(1);
       const target = r.kind === 'voicemail' ? '*86' : r.kind === 'conference' ? r.e164 : r.e164.slice(1);
-      const vars = `{origination_caller_id_number=${target},origination_caller_id_name=LocalPhone callback,lp_from=${me.e164},ignore_early_media=true}`;
+      // No spaces in here: FreeSWITCH would read the rest as the next part of the command.
+      const vars = `{origination_caller_id_number=${target},origination_caller_id_name=LocalPhone,lp_from=${me.e164},ignore_early_media=true}`;
       const reply = await esl.api(`originate ${vars}user/${myDigits}@${h.config.sipDomain} ${target} XML localphone`);
       // 409, not 502: Cloudflare and other proxies replace 502 answers with their own page, which hides the reason
       if (!reply.startsWith('+OK')) console.warn('Click-to-call failed:', reply.trim().slice(0, 100));

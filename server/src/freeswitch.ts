@@ -68,6 +68,8 @@ export interface DialplanDeps {
   /** Callee's DND / forwarding / ring time / recording settings (null = defaults). */
   settingsOf?: (e164: string) => CalleeSettings | null;
   isFavorite?: (callee: string, caller: string) => boolean;
+  /** Staff flagged this number: scam | abuse. */
+  warningOf?: (e164: string) => string | null;
   /** Is the owner of this number in a call with someone else right now? */
   inCall?: (callee: string, caller: string | null) => boolean;
   /** "server:<guildId>:<channelId>" if this number is a Discord server line. */
@@ -175,7 +177,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       }
       const vars: Record<string, string> = {
         ringback, transfer_ringback: ringback, continue_on_fail: 'true', hangup_after_bridge: 'true',
-        effective_caller_id_number: caller ?? 'unknown', effective_caller_id_name: params.get('Caller-Caller-ID-Name') ?? '',
+        effective_caller_id_number: caller ?? 'unknown', effective_caller_id_name: (caller && deps.warningOf?.(caller) ? `${deps.warningOf(caller)!.toUpperCase()} WARNING ` : '') + (params.get('Caller-Caller-ID-Name') ?? ''),
         lp_to: r.e164, lp_from: caller ?? '', // read back on CHANNEL_HANGUP_COMPLETE for missed-call alerts
       };
       const st = deps.settingsOf?.(r.e164) ?? null;
@@ -230,7 +232,8 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       vars.lp_log_id = picked && oldLog ? oldLog : String(deps.logCall(from, r.e164, 'dialed'));
       if (!picked) deps.onRing?.(r.e164, caller, uuid);
       // Ring all at once (comma): the user's SIP devices + the Discord bot if their number is linked to Discord.
-      actions.push(['bridge', targets.join(',')], ['answer'], ...toVoicemail(r.e164));
+      // The event tells phones to stop ringing: from here on the caller talks to the voicemail.
+      actions.push(['bridge', targets.join(',')], ['event', `Event-Name=CUSTOM,Event-Subclass=lp::voicemail,lp-callee=${r.e164}`], ['answer'], ...toVoicemail(r.e164));
       // Phone app closed (no SIP registration) but reachable by push: keep the caller ringing while it wakes up,
       // instead of failing straight to voicemail. Answer re-routes the call (see /api/calls/pickup).
       const wait = !bot && !picked && !inCall && deps.canWake?.(r.e164)

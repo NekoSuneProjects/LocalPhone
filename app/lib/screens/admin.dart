@@ -60,6 +60,15 @@ class _AdminScreenState extends State<AdminScreen> {
           if (n == null || n.isEmpty) return;
           await widget.api.adminNumber('assign', n, username: name);
         }
+        if (a.startsWith('flag:')) {
+          final p = a.split(':');
+          await widget.api.flagNumber(p[2], p[1].isEmpty ? null : p[1]);
+        }
+        if (a.startsWith('verify:')) {
+          final b = await _ask('Verified business name', 'Check who they are first (empty = not verified)', '${u['verifiedName'] ?? ''}');
+          if (b == null) return;
+          await widget.api.verifyBusiness(a.substring(7), b);
+        }
         if (!mounted) return;
         if (a.startsWith('revoke:')) {
           final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
@@ -93,7 +102,8 @@ class _AdminScreenState extends State<AdminScreen> {
               for (final u in _users)
                 ListTile(
                   title: Text('${u['displayName']} (@${u['username']})'),
-                  subtitle: Text(['${u['role']}${u['extension'] != null ? ', ext. ${u['extension']}' : ''}', for (final n in u['numbers'] as List) n['display']].join('\n')),
+                  subtitle: Text(['${u['role']}${u['extension'] != null ? ', ext. ${u['extension']}' : ''}', if (u['verifiedName'] != null) '✔ Verified: ${u['verifiedName']}',
+                    for (final n in u['numbers'] as List) '${n['display']}${n['warning'] != null ? '  ⚠️ ${n['warning']}' : ''}'].join('\n')),
                   trailing: PopupMenuButton<String>(
                     tooltip: 'Manage ${u['username']}',
                     onSelected: (a) => _act(u, a),
@@ -101,6 +111,12 @@ class _AdminScreenState extends State<AdminScreen> {
                       for (final r in ['user', 'staff', 'admin']) if (r != u['role']) PopupMenuItem(value: 'role:$r', child: Text('Make $r')),
                       const PopupMenuItem(value: 'ext', child: Text('Set extension')),
                       const PopupMenuItem(value: 'assign', child: Text('Assign number')),
+                      if ((u['numbers'] as List).isNotEmpty) PopupMenuItem(value: 'verify:${u['numbers'][0]['e164']}', child: const Text('Verify business name')),
+                      for (final n in u['numbers'] as List) ...[
+                        PopupMenuItem(value: 'flag:scam:${n['e164']}', child: Text('Flag ${n['display']} as scam')),
+                        PopupMenuItem(value: 'flag:abuse:${n['e164']}', child: Text('Flag ${n['display']} as abuse')),
+                        if (n['warning'] != null) PopupMenuItem(value: 'flag::${n['e164']}', child: Text('Remove warning from ${n['display']}')),
+                      ],
                       for (final n in u['numbers'] as List) PopupMenuItem(value: 'revoke:${n['e164']}', child: Text('Revoke ${n['display']}')),
                     ],
                   ),
@@ -109,7 +125,14 @@ class _AdminScreenState extends State<AdminScreen> {
             ListView(children: [
               if (_reports.isEmpty) const ListTile(title: Text('No reports')),
               for (final r in _reports)
-                ListTile(leading: const Icon(Icons.flag), title: Text('${r['e164']}'), subtitle: Text('${r['reason']}\n${DateTime.fromMillisecondsSinceEpoch(r['created_at']).toString().substring(0, 16)}')),
+                ListTile(trailing: PopupMenuButton<String>(
+                    tooltip: 'Warn people about ${r['e164']}', icon: Icon(r['warning'] != null ? Icons.warning_amber : Icons.more_vert),
+                    onSelected: (w) => _try(() async { await widget.api.flagNumber(r['e164'], w.isEmpty ? null : w, note: '${r['reason']}'); await _load(); }),
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'scam', child: Text('Flag as scam')), const PopupMenuItem(value: 'abuse', child: Text('Flag as abuse')),
+                      if (r['warning'] != null) const PopupMenuItem(value: '', child: Text('Remove warning')),
+                    ]),
+                    leading: const Icon(Icons.flag), title: Text('${r['e164']}'), subtitle: Text('${r['reason']}\n${DateTime.fromMillisecondsSinceEpoch(r['created_at']).toString().substring(0, 16)}')),
             ]),
             ListView(children: [
               for (final c in _usage)

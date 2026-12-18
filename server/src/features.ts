@@ -20,11 +20,12 @@ export interface Helpers {
   numbering: Numbering;
   requireUser(ctx: Ctx): UserRow;
   requireAdmin(ctx: Ctx): UserRow;
+  requireStaff(ctx: Ctx): UserRow;
   requireService(ctx: Ctx): void;
   platformArgs(b: any): Linked;
   requireLinked(a: Linked): UserRow;
   userNumbers(id: number): { e164: string; display: string; primary: boolean; label: string | null }[];
-  ownerOf(e164: string): { user_id: number | null; kind: string; display_name: string | null; label?: string | null } | undefined;
+  ownerOf(e164: string): { user_id: number | null; kind: string; display_name: string | null; label?: string | null; verified?: number; warning?: string | null } | undefined;
   getUser(id: number): UserRow | undefined;
   emit(ev: any): void;
   sendMessage(sender: UserRow | null, from: string, to: string, body: string, country: string, staffName?: string, media?: unknown, opts?: { replyTo?: number; auto?: boolean; rich?: unknown }): any;
@@ -41,11 +42,16 @@ const SUPPORT_CONTACT = (n: Numbering, country: string) => {
   return { e164, display: n.display(e164), name: 'LocalPhone Support', favorite: true, pinned: true, verified: true, removable: false, flag: FLAGS[p.country] ?? '' };
 };
 
+/** People must not be able to put a fake check mark or warning sign in their name. */
+export const cleanName = (s: unknown) => String(s ?? '').replace(/[\u2611\u2705\u2713\u2714\u26a0]\ufe0f?/g, '').trim().slice(0, 64);
+
 export function createFeatures(h: Helpers) {
   const { db, numbering } = h;
   const mineOf = (u: UserRow) => h.userNumbers(u.id).map((n) => n.e164);
   const ph = (a: unknown[]) => a.map(() => '?').join(',') || "''";
   const flagOf = (e164: string) => FLAGS[numbering.locate(e164)?.plan.country ?? ''] ?? '';
+  /** For lists: is this a checked business, or a number staff warned about? */
+  const trustOf = (e164: string) => { const o = h.ownerOf(e164); return { business: o?.verified ? o.display_name : null, warning: o?.warning ?? null }; };
   const settingsFor = (userId: number) => getSettings(db, userId);
 
   // ---------- events filter: platform choice + muted threads ----------
@@ -168,7 +174,7 @@ export function createFeatures(h: Helpers) {
       return {
         contacts: [SUPPORT_CONTACT(numbering, u.country), ...rows.map((c) => ({
           e164: c.e164, display: numbering.display(c.e164), name: c.name, favorite: !!c.favorite, speedDial: c.speed_dial,
-          ringtone: c.ringtone, pinned: false, verified: false, removable: true, flag: flagOf(c.e164),
+          ringtone: c.ringtone, pinned: false, verified: false, removable: true, flag: flagOf(c.e164), ...trustOf(c.e164),
         }))],
       };
     }],
@@ -207,7 +213,7 @@ export function createFeatures(h: Helpers) {
             result: c.result, startedAt: c.started_at, answeredAt: c.answered_at ?? null,
             // what is happening right now (the time limits catch calls that were cut off by a server restart)
             live: c.ended_at ? null : c.result === 'answered' && c.answered_at > Date.now() - 12 * 3600_000 ? 'active' : c.result === 'dialed' && c.started_at > Date.now() - 120_000 ? 'ringing' : null,
-            durationS: c.duration_s ?? null, flag: flagOf(other) };
+            durationS: c.duration_s ?? null, flag: flagOf(other), ...trustOf(other) };
         }),
       };
     }],
@@ -368,8 +374,31 @@ export function createFeatures(h: Helpers) {
       return { reported: true, id, tip: 'You can also block this number in Settings.' };
     }],
     ['GET', /^\/api\/admin\/reports$/, (ctx) => {
-      h.requireAdmin(ctx);
-      return { reports: db.prepare('SELECT * FROM reports ORDER BY created_at DESC LIMIT 200').all() };
+      h.requireStaff(ctx);
+      return { reports: (db.prepare('SELECT * FROM reports ORDER BY created_at DESC LIMIT 200').all() as any[]).map((r) => ({ ...r, warning: h.ownerOf(r.e164)?.warning ?? null })) };
+    }],
+    // Staff warn everyone about a number. The owner can't get rid of the warning by changing numbers.
+    ['POST', /^\/api\/staff\/flag$/, (ctx) => {
+      const staff = h.requireStaff(ctx);
+      const r = numbering.resolveDial(String(ctx.body.number ?? ''), staff.country);
+      const owner = r.kind === 'internal' ? h.ownerOf(r.e164) : undefined;
+      if (r.kind !== 'internal' || !owner?.user_id) throw new HttpError(400, 'Not a LocalPhone user number');
+      const warning = ctx.body.warning ? String(ctx.body.warning) : null;
+      if (warning && !['scam', 'abuse'].includes(warning)) throw new HttpError(400, 'warning must be scam, abuse or empty');
+      db.prepare('UPDATE numbers SET warning = ?, warning_note = ? WHERE e164 = ?').run(warning, warning ? `${staff.username}: ${String(ctx.body.note ?? '').slice(0, 300)}` : null, r.e164);
+      console.log(`[staff] ${staff.username} ${warning ? `flagged ${r.e164} as ${warning}` : `removed the warning from ${r.e164}`}`);
+      return { e164: r.e164, warning };
+    }],
+    // A business whose name was checked: everyone sees this name with a check mark.
+    ['POST', /^\/api\/admin\/verify$/, (ctx) => {
+      const admin = h.requireAdmin(ctx);
+      const r = numbering.resolveDial(String(ctx.body.number ?? ''), admin.country);
+      const owner = r.kind === 'internal' ? h.ownerOf(r.e164) : undefined;
+      if (r.kind !== 'internal' || !owner?.user_id) throw new HttpError(400, 'Not a LocalPhone user number');
+      const name = cleanName(ctx.body.name) || null;
+      if (name && db.prepare('SELECT 1 FROM users WHERE lower(verified_name) = lower(?) AND id <> ?').get(name, owner.user_id)) throw new HttpError(409, 'Another account already has this verified name');
+      db.prepare('UPDATE users SET verified_name = ? WHERE id = ?').run(name, owner.user_id);
+      return { e164: r.e164, business: name };
     }],
 
     // ----- opt-in directory -----
@@ -377,12 +406,12 @@ export function createFeatures(h: Helpers) {
       h.requireUser(ctx);
       const q = String(ctx.url.searchParams.get('q') ?? '').trim().toLowerCase();
       if (q.length < 2) throw new HttpError(400, 'Search needs at least 2 characters');
-      const rows = db.prepare(`SELECT u.id, u.display_name, s.json FROM users u JOIN user_settings s ON s.user_id = u.id
-                               WHERE lower(u.display_name) LIKE ? LIMIT 100`).all(`%${q.replace(/[%_]/g, '')}%`) as any[];
+      const rows = db.prepare(`SELECT u.id, COALESCE(u.verified_name, u.display_name) display_name, s.json FROM users u JOIN user_settings s ON s.user_id = u.id
+                               WHERE lower(COALESCE(u.verified_name, u.display_name)) LIKE ? LIMIT 100`).all(`%${q.replace(/[%_]/g, '')}%`) as any[];
       return {
         results: rows.filter((r) => JSON.parse(r.json).listed).slice(0, 25).map((r) => {
           const n = h.userNumbers(r.id)[0];
-          return n ? { name: r.display_name, e164: n.e164, display: n.display, flag: flagOf(n.e164) } : null;
+          return n ? { name: r.display_name, e164: n.e164, display: n.display, flag: flagOf(n.e164), ...trustOf(n.e164) } : null;
         }).filter(Boolean),
       };
     }],

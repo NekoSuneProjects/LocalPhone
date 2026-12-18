@@ -69,7 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     countries: list(env.LOCALPHONE_COUNTRIES, 'US,GB').map((c) => c.toUpperCase()),
     defaultCountry: (env.LOCALPHONE_DEFAULT_COUNTRY ?? 'US').toUpperCase(),
     usAreaCodes: list(env.LOCALPHONE_US_AREA_CODES, '202,312,415,512,702'),
-    maxNumbersPerUser: Number(env.LOCALPHONE_MAX_NUMBERS_PER_USER ?? 3),
+    maxNumbersPerUser: Number(env.LOCALPHONE_MAX_NUMBERS_PER_USER ?? 1),
     serviceKey: env.LOCALPHONE_SERVICE_KEY ?? '',
     sipDomain: env.LOCALPHONE_SIP_DOMAIN ?? 'localphone.local',
     sipWssUrl: env.LOCALPHONE_SIP_WSS_URL ?? 'wss://localhost:7443',
