@@ -41,8 +41,9 @@ The first release of LocalPhone: your own private phone network, with apps for W
 - Holding 1 for voicemail was shown as a call to support
 - UK accounts could not call other numbers, and US accounts could not call UK numbers ("not in the LocalPhone network")
 - Calls start ringing faster
-- One number per account. Burn it to get a new one, once every 30 days; a burned number is never used again
-- Staff can flag a number as scam or abuse: everyone sees a warning on calls and texts
+- One number per account, and US accounts choose it by state (UK numbers are random). Burn it to get a new one, once every 30 days; a burned number is never used again
+- Staff can flag a number as scam, fraud or abuse: everyone sees a warning on calls and texts
+- Scam detection: numbers reported by several people, sending scam texts, or contacting many strangers get a "possible scam" warning until staff check them
 - Verified names for businesses
 - Android: calls pop up with the caller's name while the app is closed (Stay connected is now on from the start)
 - Phones stop ringing as soon as the call goes to voicemail

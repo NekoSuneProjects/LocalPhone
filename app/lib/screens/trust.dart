@@ -2,9 +2,14 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 
 /// Warnings from LocalPhone staff (scam, abuse) and checked business names.
-String warningText(String warning) => warning == 'scam'
-    ? 'Scam warning: LocalPhone staff flagged this number. Never share codes, passwords or money.'
-    : 'Abuse warning: LocalPhone staff flagged this number.';
+String warningText(String warning) => switch (warning) {
+      'suspected' => 'Possible scam: this number behaves like a scammer. Staff have not checked it yet. Never share codes, passwords or money.',
+      'abuse' => 'Abuse warning: LocalPhone staff flagged this number.',
+      _ => '${warning == 'fraud' ? 'Fraud' : 'Scam'} warning: LocalPhone staff flagged this number. Never share codes, passwords or money.',
+    };
+
+/// For staff menus.
+const staffWarnings = ['scam', 'fraud', 'abuse'];
 
 class TrustIcon extends StatelessWidget {
   final String? warning;
@@ -12,7 +17,7 @@ class TrustIcon extends StatelessWidget {
   const TrustIcon({super.key, this.warning, this.verified = false});
   @override
   Widget build(BuildContext context) => warning != null
-      ? Icon(Icons.warning_amber, size: 18, color: Theme.of(context).colorScheme.error, semanticLabel: warning == 'scam' ? 'Scam warning' : 'Abuse warning')
+      ? Icon(Icons.warning_amber, size: 18, color: Theme.of(context).colorScheme.error, semanticLabel: warningText(warning!).split(':').first)
       : verified ? const Icon(Icons.verified, size: 18, color: Colors.blue, semanticLabel: 'Verified business') : const SizedBox.shrink();
 }
 

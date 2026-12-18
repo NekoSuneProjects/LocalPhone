@@ -192,10 +192,11 @@ export function openDb(path: string): Db {
     'ALTER TABLE users ADD COLUMN extension TEXT', 'ALTER TABLE call_logs ADD COLUMN duration_s INTEGER',
     'ALTER TABLE messages ADD COLUMN auto INTEGER', 'ALTER TABLE messages ADD COLUMN rich TEXT',
     'ALTER TABLE numbers ADD COLUMN burned INTEGER NOT NULL DEFAULT 0', // given up for good: nobody gets it again
-    'ALTER TABLE numbers ADD COLUMN warning TEXT', // staff flagged it: scam | abuse
+    'ALTER TABLE numbers ADD COLUMN warning TEXT', // scam | fraud | abuse (by staff), or suspected (by fraud.ts)
+    'ALTER TABLE numbers ADD COLUMN cleared_at INTEGER', // staff looked and removed the warning
     'ALTER TABLE numbers ADD COLUMN warning_note TEXT',
     'ALTER TABLE users ADD COLUMN verified_name TEXT', // a business whose name was checked by an admin
-    'ALTER TABLE users ADD COLUMN burned_at INTEGER',
+    'ALTER TABLE users ADD COLUMN burned_at INTEGER', 'ALTER TABLE users ADD COLUMN chose_number INTEGER NOT NULL DEFAULT 1',
   ]) {
     try { db.exec(sql); } catch { /* already there */ }
   }
@@ -259,7 +260,7 @@ export function releaseNumber(db: Db, e164: string, now = Date.now(), burn = fal
 export function claimNumber(db: Db, e164: string, userId: number, primary: boolean, now = Date.now()): boolean {
   const reuse = db
     .prepare(
-      `UPDATE numbers SET user_id = ?, is_primary = ?, released_at = NULL, created_at = ?, warning = NULL, warning_note = NULL
+      `UPDATE numbers SET user_id = ?, is_primary = ?, released_at = NULL, created_at = ?, warning = NULL, warning_note = NULL, cleared_at = NULL
        WHERE e164 = ? AND user_id IS NULL AND kind = 'user' AND burned = 0 AND (released_at IS NULL OR released_at < ?)`,
     )
     .run(userId, primary ? 1 : 0, now, e164, now - RELEASE_COOLDOWN_MS);
