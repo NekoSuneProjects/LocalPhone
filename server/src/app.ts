@@ -1146,7 +1146,20 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     });
   };
 
-  const WEB_FILES = new Set(['/app.js', '/phone.js', '/jssip.js']);
+  const webTypes = new Map([
+    ['/', 'text/html; charset=utf-8'],
+    ['/app.js', 'text/javascript; charset=utf-8'],
+    ['/phone.js', 'text/javascript; charset=utf-8'],
+    ['/jssip.js', 'text/javascript; charset=utf-8'],
+    ['/favicon.ico', 'image/x-icon'],
+    ['/apple-touch-icon.png', 'image/png'],
+    ['/logo.png', 'image/png'],
+    ['/app', 'text/html; charset=utf-8'],
+    ['/login', 'text/html; charset=utf-8'],
+    ['/signup', 'text/html; charset=utf-8'],
+    ['/tos', 'text/html; charset=utf-8'],
+    ['/privacy', 'text/html; charset=utf-8'],
+  ]);
   /** The web page may only talk to this server, and to the calling server if that has another address. */
   const wssOrigin = (() => { try { const u = new URL(config.sipWssUrl); return /^wss?:$/.test(u.protocol) ? ` ${u.protocol}//${u.host}` : ''; } catch { return ''; } })();
   const server = createServer(async (req, res) => {
@@ -1156,11 +1169,15 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('token');
       const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : userFromLogin(bearer)) : null;
       // Web client (static files from server/web)
-      if (req.method === 'GET' && (url.pathname === '/' || WEB_FILES.has(url.pathname))) {
-        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      if (req.method === 'GET' && url.pathname === '/terms') { res.writeHead(308, { location: '/tos' }); return res.end(); }
+      const page = url.pathname.replace(/(.)\/$/, '$1');
+      const webType = webTypes.get(page);
+      if (req.method === 'GET' && webType) {
+        // Log in and sign up are the first screen of the web app.
+        const file = page === '/' ? 'index.html' : page === '/login' || page === '/signup' ? 'app.html' : page.slice(1) + (webType.startsWith('text/html') ? '.html' : '');
         const body = await readFile(new URL(`../web/${file}`, import.meta.url));
         res.writeHead(200, {
-          'content-type': file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+          'content-type': webType,
           'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; connect-src 'self'" + wssOrigin,
           'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': file === 'jssip.js' ? 'public, max-age=86400' : 'no-cache',
         });

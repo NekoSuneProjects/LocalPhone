@@ -78,7 +78,7 @@ export function createIntegrations(h: IntegrationHelpers) {
 <title>LocalPhone sign in</title><style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0}
 form{background:#1e293b;padding:2rem;border-radius:12px;width:min(320px,90vw)}input{width:100%;padding:.6rem;margin:.4rem 0 1rem;border-radius:6px;border:1px solid #334155;background:#0f172a;color:inherit;box-sizing:border-box}
 button{width:100%;padding:.7rem;border:0;border-radius:6px;background:#14b8a6;color:#04211e;font-weight:600}.e{color:#f87171}small{color:#94a3b8}</style></head><body>
-<form method="post" action="/oauth/authorize"><h2>📞 LocalPhone</h2><p>Allow <b>${escHtml(q.get('client_id') ?? 'this app')}</b> to read your texts and voicemail and send texts for you.</p>
+<form method="post" action="/oauth/authorize"><h2><img src="/logo.png" alt="" width="32" height="32" style="vertical-align:middle" referrerpolicy="no-referrer"> LocalPhone</h2><p>Allow <b>${escHtml(q.get('client_id') ?? 'this app')}</b> to read your texts and voicemail and send texts for you.</p>
 ${error ? `<p class="e">${escHtml(error)}</p>` : ''}
 <label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input type="hidden" name="${k}" value="${escHtml(q.get(k) ?? '')}">`).join('')}
@@ -96,7 +96,7 @@ ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input typ
       res.end('Invalid OAuth request (response_type must be token and redirect_uri must be allowed in LOCALPHONE_OAUTH_REDIRECTS).');
       return true;
     }
-    const html = (s: number, page: string) => { res.writeHead(s, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" }); res.end(page); };
+    const html = (s: number, page: string) => { res.writeHead(s, { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'" }); res.end(page); };
     if (method === 'GET') { html(200, loginPage(q)); return true; }
     const u = db.prepare('SELECT * FROM users WHERE username = ?').get(q.get('username') ?? '') as UserRow | undefined;
     if (!u || !verifyPassword(q.get('password') ?? '', u.pass_hash)) { html(401, loginPage(q, 'Wrong username or password')); return true; }

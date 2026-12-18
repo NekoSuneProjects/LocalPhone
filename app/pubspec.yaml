@@ -42,5 +42,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/sounds/
+    - assets/localphone.png
     - assets/tray.png
     - assets/tray.ico

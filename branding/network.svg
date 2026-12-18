@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="480" viewBox="0 0 1360 480">
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0.28">
+      <stop stop-color="#0F172A"/>
+      <stop offset=".5" stop-color="#102F40"/>
+      <stop offset="1" stop-color="#0D9488"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#14B8A6" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+    <g id="node">
+      <circle r="15" fill="#14B8A6" opacity=".25"/>
+      <circle r="5" fill="white" opacity=".72"/>
+    </g>
+  </defs>
+  <rect width="1360" height="480" fill="url(#sky)"/>
+  <ellipse cx="350" cy="200" rx="338" ry="300" fill="url(#glow)"/>
+  <g fill="none" stroke="white" stroke-opacity=".19" stroke-width="1.6">
+    <path d="M-20 212L102 135 41 -14M102 135L265 39 180 -20M265 39L422 -10M-10 82L102 135 190 230 265 39"/>
+    <path d="M927 -10L1111 81 1262 22 1390 126M1111 81L1193 188 1262 22 1319 293 1390 126M1193 188L1319 293 1151 405 1193 188 1370 147M997 492L1151 405 1302 492 1319 293 1390 355"/>
+    <path d="M496 493L644 424 772 493M644 424L853 476 1015 402 1151 405"/>
+  </g>
+  <use href="#node" x="102" y="135"/>
+  <use href="#node" x="265" y="39"/>
+  <use href="#node" x="1111" y="81"/>
+  <use href="#node" x="1193" y="188"/>
+  <use href="#node" x="1319" y="293"/>
+  <use href="#node" x="1151" y="405"/>
+  <use href="#node" x="644" y="424"/>
+</svg>

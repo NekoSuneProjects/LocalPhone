@@ -319,6 +319,20 @@ test('the web page has everything for calls in the browser', async () => {
     assert.match(r.headers.get('content-security-policy')!, /connect-src 'self'/);
     assert.ok((await r.text()).length > 1000, f);
   }
+  const html = await (await fetch(base + '/')).text();
+  for (const path of ['/app', '/login', '/signup', '/tos', '/privacy']) {
+    assert.ok(html.includes(`href="${path}"`), path);
+    const page = await fetch(base + path);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type') ?? '', /text\/html/);
+  }
+  for (const path of ['/favicon.ico', '/apple-touch-icon.png', '/logo.png']) {
+    assert.ok(html.includes(path), path);
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), path.endsWith('.ico') ? 'image/x-icon' : 'image/png');
+    assert.ok((await response.arrayBuffer()).byteLength > 0);
+  }
   assert.equal((await fetch(base + '/package.json')).status, 404);
 });
 

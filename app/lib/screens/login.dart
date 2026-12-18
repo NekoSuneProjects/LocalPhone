@@ -74,7 +74,7 @@ class _LoginScreenState extends State<LoginScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 380),
           child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(24), children: [
-            const Icon(Icons.phone_in_talk, size: 64),
+            Image.asset('assets/localphone.png', width: 64, height: 64, excludeFromSemantics: true),
             const SizedBox(height: 8),
             Text('LocalPhone', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineMedium),
             const SizedBox(height: 24),

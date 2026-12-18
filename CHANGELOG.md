@@ -1,5 +1,11 @@
 # Changelog
 
+## Website
+
+### New
+- Homepage at /, with log in (/login) and sign up (/signup). The web app moved to /app
+- Terms (/tos) and Privacy Policy (/privacy)
+
 ## 1.0.2
 
 ### New

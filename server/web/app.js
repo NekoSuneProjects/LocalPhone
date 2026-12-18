@@ -52,10 +52,11 @@ async function api(method, path, body) {
   return j;
 }
 
-function logout() { Phone.stop(); token = null; es?.close(); clearInterval(poll); peer = view = null; $('msgs').replaceChildren(); $('threads').replaceChildren(); $('ring').replaceChildren(); localStorage.removeItem('lp.token'); show(); }
+function logout() { Phone.stop(); token = null; es?.close(); clearInterval(poll); peer = view = null; $('msgs').replaceChildren(); $('threads').replaceChildren(); $('ring').replaceChildren(); localStorage.removeItem('lp.token'); if (registering) $('regToggle').click(); show(); }
 
 async function show() {
   $('login').hidden = !!token;
+  setPath();
   $('app').hidden = !token;
   if (!token) return;
   me = await api('GET', '/api/me');
@@ -193,8 +194,15 @@ async function check(number) {
 }
 
 let registering = false;
+/** The address shows where you are: /login, /signup or /app. */
+function setPath() {
+  const path = token ? '/app' : registering ? '/signup' : '/login';
+  if (location.pathname !== path) history.replaceState(null, '', path);
+  document.title = token ? 'LocalPhone Web' : registering ? 'Sign up - LocalPhone' : 'Log in - LocalPhone';
+}
 $('regToggle').onclick = async () => {
   registering = !registering;
+  setPath();
   $('regOnly').hidden = !registering;
   $('lbtn').textContent = registering ? 'Create account' : 'Log in';
   $('regToggle').textContent = registering ? 'I have an account' : 'Create a new account';
@@ -451,4 +459,5 @@ function listen() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && token) later('all'); });
 Phone.init();
+if (!token && location.pathname.startsWith('/signup')) $('regToggle').click();
 show().catch((e) => { if (token) alertBox(e.message); }); // a wrong login already logs out; a network error must not

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LocalPhone Web</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32" type="image/x-icon">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<style>
+  h1 img { vertical-align: middle; margin-right: .25em; }
+  :root { color-scheme: dark; --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --dim:#94a3b8; --acc:#14b8a6; --err:#f87171; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  :focus-visible { outline:3px solid #5eead4; outline-offset:2px; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:1rem; padding:.6rem 1rem; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:1.1rem; margin:0 } header span { color:var(--dim) } header nav { margin-left:auto; display:flex; gap:.5rem; flex-wrap:wrap }
+  main { flex:1; display:grid; grid-template-columns: 280px minmax(0,1fr); min-height:0; }
+  aside { border-right:1px solid var(--line); overflow:auto; }
+  #threads { list-style:none; margin:0; padding:0; }
+  .thread { display:block; width:100%; text-align:left; background:transparent; color:inherit; font-weight:400; border-radius:0; border:0; padding:.7rem 1rem; border-bottom:1px solid var(--line); cursor:pointer; }
+  .thread:hover, .thread.on { background:var(--card); }
+  .thread small { display:block; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  section { display:flex; flex-direction:column; min-height:0; min-width:0; }
+  #msgs { flex:1; overflow:auto; padding:1rem; display:flex; flex-direction:column-reverse; gap:.4rem; }
+  button:disabled { opacity:.45; cursor:default; }
+  #msgs.list { flex-direction:column; }
+  .row { display:flex; align-items:center; gap:.5rem; padding:.6rem .8rem; border-radius:10px; background:var(--card); }
+  .row > div { flex:1; min-width:0; overflow-wrap:anywhere; } .row small { display:block; color:var(--dim); }
+  #ring { background:#14532d; padding:.6rem 1rem; } #ring:empty { display:none; }
+  #cdlg form { display:flex; flex-direction:column; gap:.6rem; min-width:260px; } #cdlg .btns { display:flex; gap:.5rem; justify-content:flex-end; } #cdlg label.chk { display:flex; gap:.5rem; align-items:center; } #cdlg .chk input { flex:none; }
+  #call { position:fixed; right:1rem; bottom:1rem; z-index:5; width:min(440px, calc(100vw - 2rem)); max-height:calc(100vh - 2rem); overflow:auto; background:var(--card); border:2px solid var(--acc); border-radius:14px; padding:1rem; box-shadow:0 8px 30px #000a; }
+  #cMain > p { margin:.1rem 0 .7rem; color:var(--dim); } #cName { margin:0; font-size:1.2rem; overflow-wrap:anywhere; }
+  .keys { display:flex; flex-wrap:wrap; gap:.5rem; } #cEnd { background:#b91c1c; color:#fff; } [aria-pressed=true] { background:#134e4a !important; }
+  #cVideo { position:relative; background:#000; border-radius:10px; margin-bottom:.7rem; min-height:140px; overflow:hidden; } #rvideo { width:100%; max-height:55vh; display:block; }
+  #lvideo { position:absolute; right:.5rem; bottom:.5rem; width:30%; border-radius:8px; border:1px solid var(--line); background:#000; } #lvideo.mirror { transform:scaleX(-1); }
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:.5rem; max-width:260px; } .pad button { font-size:1.3rem; } #cKeys { margin-top:.7rem; }
+  .dialer { display:flex; flex-direction:column; gap:.8rem; max-width:340px; } .dialer input { font-size:1.4rem; flex:none; }
+  #phState { color:var(--dim); font-size:.9rem; }
+  .m { max-width:70%; padding:.5rem .8rem; border-radius:14px; background:var(--card); white-space:pre-wrap; word-wrap:break-word; }
+  .m.out { align-self:flex-end; background:#115e59; }
+  .m img { max-width:240px; border-radius:8px; display:block; }
+  form.send { display:flex; gap:.5rem; padding:.6rem; border-top:1px solid var(--line); }
+  .cards { display:flex; gap:.5rem; overflow-x:auto; } .cards > div { flex:0 0 220px; }
+  .rc { border:1px solid #64748b; border-radius:10px; padding:.5rem; margin-top:.4rem; }
+  a { color:#5eead4; }
+  input, select, button { font:inherit; padding:.55rem .8rem; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:inherit; }
+  button { background:var(--acc); color:#04211e; border:0; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  input { flex:1; min-width:0; }
+  #login h1 { font-size:1.5rem; margin:0; }
+  #login input { flex:none; }
+  #login { max-width:340px; margin:10vh auto; background:var(--card); padding:2rem; border-radius:12px; display:flex; flex-direction:column; gap:.6rem; }
+  .err { color:var(--err); min-height:1.2em } .note { color:var(--dim); font-size:.85rem }
+  .bar { display:flex; gap:.5rem; padding:.6rem; border-bottom:1px solid var(--line); }
+  dialog { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:12px; max-width:420px; }
+  @media (max-width: 700px) { main { grid-template-columns: minmax(0,1fr); } header { flex-wrap:wrap; } aside { max-height:35vh; border-right:0; border-bottom:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1><a href="/" style="color:inherit;text-decoration:none"><img src="/logo.png" alt="" width="32" height="32"> LocalPhone</a></h1>
+  <label for="u">Username</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="none" required>
+  <label for="p">Password</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <div id="regOnly" hidden>
+    <p class="note">At least 8 characters.</p>
+    <label for="country">Your number</label>
+    <select id="country"></select>
+  </div>
+  <div class="err" id="lerr" role="alert"></div>
+  <button id="lbtn">Log in</button>
+  <button type="button" class="ghost" id="regToggle">Create a new account</button>
+  <p class="note">Not a real phone service. LocalPhone cannot call emergency services: use a real phone.</p>
+  <p class="note">By using LocalPhone you agree to the <a href="/tos" style="color:#5eead4">Terms</a>. See our <a href="/privacy" style="color:#5eead4">Privacy Policy</a>.</p>
+</form>
+
+<div id="app" hidden style="display:contents">
+  <header><h1><img src="/logo.png" alt="" width="32" height="32"> LocalPhone</h1><span id="me"></span><span id="phState" role="status"></span><nav aria-label="Main"><button class="ghost" id="phBtn">📞 Phone</button><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="burnBtn">🔥 New number</button><button class="ghost" id="out">Log out</button></nav></header>
+  <div id="ring" role="alert"></div>
+  <main>
+    <aside aria-label="Conversations">
+      <div class="bar"><label class="sr" for="newTo">Number to text</label><input id="newTo" placeholder="New: number or 611" inputmode="tel"><button id="newBtn" aria-label="New conversation">+</button></div>
+      <ul id="threads"></ul>
+    </aside>
+    <section>
+      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="flagBtn" hidden>🚩 Warn</button><button class="ghost" id="bizBtn" hidden>✔ Verify business</button><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button><button class="ghost" id="vcallBtn" disabled>🎥 Video call</button></div>
+      <div id="msgs" role="log" aria-labelledby="peer" tabindex="0"></div>
+      <form class="send" id="send"><label class="sr" for="text">Text message</label><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
+    </section>
+  </main>
+</div>
+
+<section id="call" hidden aria-label="Call" style="display:block">
+  <div id="cMain">
+    <div id="cVideo" hidden><video id="rvideo" autoplay playsinline muted aria-label="Their picture"></video><video id="lvideo" autoplay playsinline muted aria-label="Your picture"></video></div>
+    <h2 id="cName"></h2><p><span id="cState" role="status"></span> <span id="cTime"></span></p>
+    <div class="keys">
+      <button id="cAnswer">📞 Answer</button><button id="cAnswerV">🎥 Answer with video</button>
+      <button class="ghost" id="cMute">🎤 Mute</button><button class="ghost" id="cHold">⏸ Hold</button><button class="ghost" id="cPad">⌨ Keypad</button>
+      <button class="ghost" id="cCam">📷 Camera</button><button class="ghost" id="cShare">🖥 Share screen</button><button class="ghost" id="cFull">⛶ Full screen</button>
+      <button id="cEnd">📵 Hang up</button>
+    </div>
+    <div id="cKeys" hidden></div>
+  </div>
+  <div id="cNote" role="alert"></div>
+  <audio id="raudio" autoplay></audio>
+</section>
+
+<dialog id="dlg" aria-labelledby="dlgText"><p id="dlgText"></p><form method="dialog"><button autofocus>OK</button></form></dialog>
+
+<dialog id="cdlg" aria-labelledby="cdTitle"><form method="dialog" id="cform">
+  <h2 id="cdTitle" style="margin:0;font-size:1.1rem">New contact</h2>
+  <label for="cnum">LocalPhone number</label><input id="cnum" inputmode="tel" required>
+  <label for="cname">Name</label><input id="cname" maxlength="64" required>
+  <label class="chk"><input type="checkbox" id="cfav"> Favorite (rings during Do Not Disturb)</label>
+  <div class="err" id="cerr" role="alert"></div>
+  <div class="btns"><button type="button" class="ghost" id="ccancel">Cancel</button><button>Save</button></div>
+</form></dialog>
+
+<script src="/jssip.js"></script>
+<script src="/phone.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

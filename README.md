@@ -18,7 +18,7 @@ LocalPhone is a private phone network with its own +1 / +44 numbers, for Windows
 ## Quick start (texting, no calls yet)
 ```sh
 cd server && cp .env.example .env    # set LOCALPHONE_SECRET + LOCALPHONE_SERVICE_KEY
-npm start                            # http://localhost:8787  (web client at /)
+npm start                            # http://localhost:8787  (homepage at /, web client at /app)
 cd ../bridge && cp .env.example .env # same service key + DISCORD_TOKEN
 npm install && npm start
 ```

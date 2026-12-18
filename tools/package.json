@@ -1,0 +1,13 @@
+{
+  "name": "localphone-artwork",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node gen-icons.ts"
+  },
+  "dependencies": {
+    "@expo-google-fonts/manrope": "0.4.3",
+    "@resvg/resvg-js": "2.6.2",
+    "pngjs": "7.0.0"
+  }
+}
