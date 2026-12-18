@@ -26,7 +26,7 @@ done
 # Hold music: LocalPhone's own generated tracks as "moh".
 cat > autoload_configs/local_stream.conf.xml <<'EOF'
 <configuration name="local_stream.conf" description="LocalPhone hold music">
-  <directory name="moh" path="$${sounds_dir}/music/localphone">
+  <directory name="moh" path="$${sounds_dir}/music/localphone/8000">
     <param name="rate" value="8000"/>
     <param name="shuffle" value="true"/>
     <param name="channels" value="1"/>

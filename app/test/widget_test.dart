@@ -1,30 +1,66 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:localphone/main.dart';
+import 'package:localphone/api.dart';
+import 'package:localphone/screens/card_composer.dart';
+import 'package:localphone/screens/login.dart';
+import 'package:localphone/screens/rich.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  final api = Api('http://localhost:1', null);
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('numbers are shown in international and local form', () {
+    api.localFormat = false;
+    expect(api.pretty('+12025550142'), '+1 (202) 555-0142');
+    expect(api.pretty('+447700900123'), '+44 7700 900123');
+    expect(api.pretty('+442079460123'), '+44 20 7946 0123');
+    api.localFormat = true;
+    expect(api.pretty('+12025550142'), '(202) 555-0142');
+    expect(api.pretty('+447700900123'), '07700 900123');
+    api.localFormat = false;
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  testWidgets('login screen meets tap-size and label guidelines', (t) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(MaterialApp(home: LoginScreen(api: api, onLoggedIn: () {})));
+    await expectLater(t, meetsGuideline(androidTapTargetGuideline));
+    await expectLater(t, meetsGuideline(labeledTapTargetGuideline));
+    await t.tap(find.text('Create a new account'));
+    await t.pump();
+    expect(find.text('Create account'), findsOneWidget);
+    handle.dispose();
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('carousel shows every card and quick replies work', (t) async {
+    String? sent;
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: RichContentView(
+      api: api, onCall: (_) {}, onQuickReply: (s) => sent = s,
+      rich: const {
+        'carousel': [
+          {'title': 'One', 'actions': [{'type': 'reply', 'label': 'Pick one', 'value': 'one!'}]},
+          {'title': 'Two', 'actions': []},
+        ],
+        'suggestions': ['Maybe'],
+      },
+    ))));
+    expect(find.text('One'), findsOneWidget);
+    expect(find.text('Two'), findsOneWidget);
+    await t.tap(find.text('Pick one'));
+    expect(sent, 'one!');
+    await t.tap(find.text('Maybe'));
+    expect(sent, 'Maybe');
+  });
+
+  testWidgets('card composer builds a card and refuses an empty title', (t) async {
+    Map<String, dynamic>? sent;
+    await t.pumpWidget(MaterialApp(home: CardComposer(api: api, send: (r) async => sent = r)));
+    await t.tap(find.text('Send'));
+    await t.pump();
+    expect(sent, isNull);
+    await t.enterText(find.widgetWithText(TextField, 'Title'), 'Game night');
+    await t.enterText(find.widgetWithText(TextField, 'Quick replies (optional)'), 'Yes, No');
+    await t.tap(find.text('Send'));
+    await t.pump();
+    expect(sent!['card']['title'], 'Game night');
+    expect(sent!['suggestions'], ['Yes', 'No']);
   });
 }

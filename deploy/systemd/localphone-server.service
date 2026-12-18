@@ -16,6 +16,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/localphone/server/data
+# Only if you use LOCALPHONE_GREETING_DIR / LOCALPHONE_MOH_DIR (a leading - means: fine if it does not exist)
+ReadWritePaths=-/srv/localphone -/usr/share/freeswitch/sounds/music/localphone/8000
 ReadOnlyPaths=/var/lib/freeswitch/storage
 PrivateTmp=true
 

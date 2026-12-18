@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
 import '../main.dart' show notRealPhone;
+import '../push.dart';
 import '../sip.dart';
+import 'admin.dart';
 import 'call_settings.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -45,26 +47,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Set up calling'),
-        content: const Text('This creates a new SIP login for your number. Other devices using the old login will be logged out.'),
+        title: const Text('Reset calling login?'),
+        content: const Text('Do this if a phone was lost. Your other devices and desk phones stop ringing until you open LocalPhone on them or enter the new login.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continue')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Reset')),
         ],
       ),
     );
     if (ok != true) return;
+    await _deviceLogin(reset: true);
+  }
+
+  Future<void> _deviceLogin({bool reset = false}) async {
     try {
-      final creds = await widget.api.sipCredentials();
+      final creds = await widget.api.sipCredentials(reset: reset);
       await SipService.saveCredentials(creds);
-      await widget.sip.connect(widget.api.me?.displayName ?? 'LocalPhone');
+      if (reset || !widget.sip.registered) await widget.sip.connect(widget.api.me?.displayName ?? 'LocalPhone');
       if (!mounted) return;
       await showDialog(
         context: context,
         builder: (c) => AlertDialog(
-          title: const Text('Calling ready'),
+          title: const Text('Phone login'),
           content: SelectableText(
-              'Use these on a desk phone, ATA or another SIP app too:\n\nUser: ${creds['username']}\nPassword: ${creds['password']}\nDomain: ${creds['domain']}\nVoicemail PIN: ${creds['voicemailPin']}\n\nThe password is shown only once.'),
+              'Use these on a desk phone, ATA or another SIP app too:\n\nUser: ${creds['username']}\nPassword: ${creds['password']}\nDomain: ${creds['domain']}\nVoicemail PIN: ${creds['voicemailPin']}\n\nKeep this private: anyone with it can call as you.'),
           actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Done'))],
         ),
       );
@@ -92,6 +98,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<(String, String)?> _askPassword(String title, String text, {bool newPassword = false, String action = 'Save'}) {
+    final a = TextEditingController(), b = TextEditingController();
+    return showDialog<(String, String)>(context: context, builder: (c) => AlertDialog(
+      title: Text(title),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(text),
+        TextField(controller: a, obscureText: true, autofocus: true, decoration: InputDecoration(labelText: newPassword ? 'Current password' : 'Password')),
+        if (newPassword) TextField(controller: b, obscureText: true, decoration: const InputDecoration(labelText: 'New password (8+ characters)')),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, (a.text, b.text)), child: Text(action)),
+      ]));
+  }
+
+  Future<void> _changePassword() async {
+    final p = await _askPassword('Change password', 'Your other devices will be logged out.', newPassword: true);
+    if (p == null) return;
+    try {
+      await widget.api.changePassword(p.$1, p.$2);
+      await SipService.saveCredentials(await widget.api.sipCredentials());
+      await widget.sip.connect(widget.api.me?.displayName ?? 'LocalPhone');
+      _snack('Password changed');
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
+  Future<void> _logout() async {
+    await PushService.stop(widget.api);
+    await widget.sip.disconnect();
+    await widget.api.logout();
+    widget.onLogout();
+  }
+
+  Future<void> _deleteAccount() async {
+    final p = await _askPassword('Delete account?', 'This deletes your numbers, texts, voicemail and contacts for good. It cannot be undone.', action: 'Delete forever');
+    if (p == null) return;
+    try {
+      await widget.api.deleteAccount(p.$1);
+      await _logout();
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
+  Future<void> _release(LpNumber n) async {
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      title: Text('Give up ${n.display}?'), content: const Text('Someone else can get this number after 30 days.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Give up')),
+      ]));
+    if (ok != true) return;
+    try {
+      await widget.api.releaseNumber(n.e164);
+      await widget.api.refreshMe();
+      if (mounted) setState(() {});
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = widget.api.me;
@@ -99,20 +168,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (me != null) ...[
         ListTile(leading: const Icon(Icons.person), title: Text(me.displayName), subtitle: Text('@${me.username}')),
         for (final n in me.numbers)
-          ListTile(leading: Icon(n.primary ? Icons.star : Icons.phone), title: Text(n.display), subtitle: Text(n.primary ? 'Primary number' : 'Extra number')),
+          ListTile(leading: Icon(n.primary ? Icons.star : Icons.phone), title: Text(widget.api.pretty(n.e164)), subtitle: Text(n.primary ? 'Primary number' : 'Extra number'),
+              trailing: n.primary ? null : IconButton(tooltip: 'Give up ${n.display}', icon: const Icon(Icons.delete_outline), onPressed: () => _release(n))),
         ListTile(leading: const Icon(Icons.add), title: const Text('Add another number'), onTap: _addNumber),
       ],
       const Divider(),
       ListTile(
         leading: const Icon(Icons.call),
-        title: const Text('Set up calling'),
-        subtitle: Text(widget.sip.registered ? 'Connected' : 'Not connected'),
-        onTap: _setupCalling,
+        title: const Text('Desk phone / other SIP app'),
+        subtitle: Text('${widget.sip.registered ? 'This device is connected' : 'This device is not connected'}. Show the login for another phone'),
+        onTap: _deviceLogin,
       ),
+      ListTile(leading: const Icon(Icons.phonelink_erase), title: const Text('Reset calling login'), subtitle: const Text('Lost a phone? Disconnect every device'), onTap: _setupCalling),
       ListTile(leading: const Icon(Icons.link), title: const Text('Link Discord / Matrix / Stoat'), onTap: _linkCode),
       ListTile(leading: const Icon(Icons.tune), title: const Text('Calls & messages'), subtitle: const Text('Do Not Disturb, forwarding, ringtone, recording, auto-reply, smart home'),
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CallSettingsScreen(api: widget.api)))),
+      if (me?.role == 'admin')
+        ListTile(leading: const Icon(Icons.admin_panel_settings), title: const Text('Admin'), subtitle: const Text('People, numbers, reports, hold music'),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AdminScreen(api: widget.api)))),
       const Divider(),
+      ListTile(leading: const Icon(Icons.password), title: const Text('Change password'), onTap: _changePassword),
       ListTile(
         leading: const Icon(Icons.info_outline),
         title: const Text('About LocalPhone'),
@@ -122,11 +197,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ListTile(
         leading: const Icon(Icons.logout),
         title: const Text('Log out'),
-        onTap: () async {
-          await widget.api.logout();
-          widget.onLogout();
-        },
+        onTap: _logout,
       ),
+      ListTile(leading: const Icon(Icons.delete_forever, color: Colors.red), title: const Text('Delete account'), onTap: _deleteAccount),
     ]);
   }
 }

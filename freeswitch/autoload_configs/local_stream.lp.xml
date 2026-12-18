@@ -2,8 +2,9 @@
      Copy freeswitch/sounds/music/* to /usr/share/freeswitch/sounds/music/localphone/ (keeps 8000/16000/48000 folders),
      then add this <directory> to /etc/freeswitch/autoload_configs/local_stream.conf.xml (replace the default "moh")
      and run: fs_cli -x "reload mod_local_stream".
-     Admins can drop extra .wav files (own or royalty-free!) into those folders. -->
-<directory name="moh" path="$${sounds_dir}/music/localphone">
+     Admins can drop extra 8 kHz mono .wav files (own or royalty-free!) into the 8000 folder, or upload them in the app
+     (Settings > Admin > Hold music) when the server has LOCALPHONE_MOH_DIR pointing at that folder. -->
+<directory name="moh" path="$${sounds_dir}/music/localphone/8000">
   <param name="rate" value="8000"/>
   <param name="shuffle" value="true"/>
   <param name="channels" value="1"/>

@@ -1,48 +1,62 @@
-// Windows/Linux: system tray icon + desktop notifications.
-import 'dart:io' show Platform;
+// Windows/Linux: system tray icon + desktop notifications. Closing the window keeps LocalPhone running so calls still ring.
+import 'dart:io' show Platform, exit;
 import 'package:local_notifier/local_notifier.dart';
 import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
 
-class DesktopTray with TrayListener {
+class DesktopTray with TrayListener, WindowListener {
   static DesktopTray? _i;
-  void Function()? onShow;
-  void Function()? onQuit;
 
   static bool get supported => Platform.isWindows || Platform.isLinux;
 
-  static Future<void> start({required void Function() onShow, required void Function() onQuit}) async {
+  static Future<void> start() async {
     if (!supported || _i != null) return;
-    final t = DesktopTray().._setup(onShow, onQuit);
-    _i = t;
+    final t = _i = DesktopTray();
     try {
       await localNotifier.setup(appName: 'LocalPhone');
       await trayManager.setIcon(Platform.isWindows ? 'assets/tray.ico' : 'assets/tray.png');
-      await trayManager.setToolTip('LocalPhone');
+      if (Platform.isWindows) await trayManager.setToolTip('LocalPhone'); // not available on Linux
       await trayManager.setContextMenu(Menu(items: [MenuItem(key: 'show', label: 'Open LocalPhone'), MenuItem.separator(), MenuItem(key: 'quit', label: 'Quit')]));
       trayManager.addListener(t);
+      // Only hide to the tray when there is a tray icon to come back from.
+      await windowManager.setPreventClose(true);
+      windowManager.addListener(t);
     } catch (_) {
-      // tray not available (e.g. some Linux desktops without appindicator)
+      // tray not available (e.g. some Linux desktops without appindicator): the window just closes normally
     }
-  }
-
-  void _setup(void Function() show, void Function() quit) {
-    onShow = show;
-    onQuit = quit;
   }
 
   static Future<void> notify(String title, String body) async {
     if (!supported) return;
     try {
-      await LocalNotification(title: title, body: body).show();
+      final n = LocalNotification(title: title, body: body);
+      n.onClick = showWindow;
+      await n.show();
     } catch (_) {}
   }
 
-  @override
-  void onTrayIconMouseDown() => onShow?.call();
+  static Future<void> showWindow() async {
+    if (!supported) return;
+    await windowManager.show();
+    await windowManager.focus();
+  }
 
   @override
-  void onTrayMenuItemClick(MenuItem item) {
-    if (item.key == 'show') onShow?.call();
-    if (item.key == 'quit') onQuit?.call();
+  void onWindowClose() => windowManager.hide();
+
+  @override
+  void onTrayIconMouseDown() => showWindow();
+
+  @override
+  void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
+
+  @override
+  Future<void> onTrayMenuItemClick(MenuItem menuItem) async {
+    if (menuItem.key == 'show') await showWindow();
+    if (menuItem.key == 'quit') {
+      await trayManager.destroy();
+      await windowManager.destroy();
+      exit(0);
+    }
   }
 }

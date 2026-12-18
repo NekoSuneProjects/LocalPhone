@@ -19,6 +19,8 @@ services:
     volumes:
       - server-data:/data
       - fs-storage:/var/lib/freeswitch/storage:ro     # voicemail audio written by FreeSWITCH
+      - greetings:/srv/localphone/greetings           # custom voicemail greetings (played by FreeSWITCH)
+      - hold-music:/srv/localphone/moh
     network_mode: host
     restart: unless-stopped
 
@@ -42,9 +44,12 @@ services:
     env_file: .env
     environment:
       LOCALPHONE_SERVER_URL: http://127.0.0.1:${LOCALPHONE_PORT:-8787}
+      LOCALPHONE_MOH_DIR: /srv/localphone/moh
     volumes:
       - fs-storage:/var/lib/freeswitch/storage
       - fs-recordings:/var/lib/freeswitch/recordings
+      - greetings:/srv/localphone/greetings:ro
+      - hold-music:/srv/localphone/moh
       - ./deploy/tls:/etc/freeswitch/tls:ro              # optional: wss.pem for direct WSS on 7443
     network_mode: host
     depends_on: [server]
@@ -88,4 +93,6 @@ volumes:
   bridge-data:
   fs-storage:
   fs-recordings:
+  greetings:
+  hold-music:
   caddy-data:

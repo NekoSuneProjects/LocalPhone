@@ -47,4 +47,7 @@ The stack is server + bridge + FreeSWITCH + coturn (TURN) + Caddy (HTTPS/WSS). I
 Build locally instead: `docker compose build` (for FreeSWITCH: `SIGNALWIRE_TOKEN=... docker compose build freeswitch`).
 
 ## Tests
-`npm test` in `server/` (23 tests) and `bridge/` (5 tests).
+`npm test` in `server/` (33 tests) and `bridge/` (5 tests), `flutter test` in `app/` (4 tests + 1 that needs a running server).
+
+## Releasing the apps
+[.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the repository variable `LOCALPHONE_URL` and the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).

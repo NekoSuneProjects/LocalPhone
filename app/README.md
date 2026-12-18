@@ -1,31 +1,35 @@
 # LocalPhone App (Flutter: Windows / Linux / Android)
 
-> **Status:** written but **not compiled yet**, because Flutter wasn't installed on the machine where it was written. Run `flutter analyze` first and fix anything it reports, especially in `sip.dart`, since the `sip_ua` API changes between versions.
+> **Status:** compiles, analyzer clean, tests pass. Not tested yet: live calls, push and video (they need a running server, see [TODO.md](../TODO.md) section 7).
 
-## First-time setup
+## Run it
 ```sh
 cd app
-flutter create . --platforms=windows,linux,android --project-name localphone   # generates platform folders, keeps lib/
 flutter pub get
-flutter analyze
 flutter run -d windows     # or: -d linux, or an Android device
 ```
+The server address can be changed on the login screen. To build with your own address: `--dart-define=LOCALPHONE_URL=https://phone.example.org`.
 
-### Android permissions
-Add these to `android/app/src/main/AndroidManifest.xml` (inside `<manifest>`):
-```xml
-<uses-permission android:name="android.permission.INTERNET"/>
-<uses-permission android:name="android.permission.RECORD_AUDIO"/>
-<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
-<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>  <!-- share location (RCS-style) -->
-<queries><intent><action android:name="android.intent.action.DIAL"/></intent></queries>
+### Android
+Permissions are already in the manifest. Release builds only talk to `https://` servers; debug builds also allow `http://` for testing.
+
+**Signing key** (make it once and keep a backup: without it, people can't update the app):
+```sh
+keytool -genkeypair -v -keystore release.jks -keyalg RSA -keysize 4096 -validity 10000 -alias localphone
 ```
-For a dev server over plain `http://`, also add `android:usesCleartextTraffic="true"` to `<application>`. Don't do this for production.
+Put `release.jks` in `app/android/` and create `app/android/key.properties` (both are ignored by git):
+```
+storeFile=release.jks
+storePassword=...
+keyAlias=localphone
+keyPassword=...
+```
+For GitHub Actions, add these repository secrets: `ANDROID_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Without a key, APKs are signed with a debug key: fine for testing, not for publishing.
 
 ### Linux
-WebRTC needs `libgtk-3-dev libpulse-dev` (see the flutter_webrtc docs).
+```sh
+sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libpulse-dev libayatana-appindicator3-dev libnotify-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+```
 
 ## What's in it
 - Login / register: you get a random +1 or +44 number, and a first-launch "not a real phone" notice
@@ -33,13 +37,22 @@ WebRTC needs `libgtk-3-dev libpulse-dev` (see the flutter_webrtc docs).
 - Messages: threads, send texts, live updates through `/api/events`
 - Settings:
   - your numbers and adding another one
-  - **Set up calling** (SIP login for FreeSWITCH)
+  - login for a desk phone or another SIP app, change password, delete account, admin screen
   - **Link Discord/Matrix/Stoat** (6-digit code)
-- Calls: `sip_ua` over WSS to FreeSWITCH (mute, DTMF, hang up)
+- Calls: `sip_ua` over WSS to FreeSWITCH (hold, transfer, merge, video, screen share on desktop); set up automatically after login
+
+## Video and screen share
+Every call has a video line from the start, so **Camera** and **Share screen** work at any moment, also in a voice call. Nothing is sent until you tap one of them.
+- Windows and Linux: pick a screen or window. On Linux this needs an X11 session; Wayland is not supported by the WebRTC library yet.
+- Android: the system asks first, and a notification stays visible while you share or talk.
+- Calls to desk phones and Discord stay voice only.
+- `packages/sip_ua` is a patched copy: the original turns the camera on without asking.
+
+Test a real call with screen share on one PC: run `node integration_test/sip_relay.mjs`, then `flutter test integration_test/video_call_test.dart -d windows`.
 
 ## Push notifications (Android)
-1. Create a Firebase project, add an Android app with package `com.example.localphone` (or yours), and download `google-services.json` to `android/app/`.
-2. Add the Google Services Gradle plugin (FlutterFire docs), or run `flutterfire configure`.
+1. Create a Firebase project, add an Android app with package `com.nekosunevr.localphone`, and download `google-services.json` to `android/app/`.
+2. That's all for the app: the build picks the file up by itself. For GitHub Actions, put its contents in the secret `GOOGLE_SERVICES_JSON`.
 3. Server: create a service-account key (Firebase console > Project settings > Service accounts) and set `LOCALPHONE_FCM_SERVICE_ACCOUNT=/path/to/key.json`.
 Without these, the app still works while it's open (live event stream); it just won't ring while closed.
 
@@ -47,8 +60,11 @@ Without these, the app still works while it's open (live event stream); it just 
 `node ../tools/gen-sounds.ts` and `node ../tools/gen-icons.ts` regenerate `assets/` (they're already generated).
 
 ## Building installers
-- Windows (installer + APK): `powershell -File ..\tools\build-app.ps1`
-- Linux (tar.gz + AppImage + APK): `../tools/build-app.sh`
+- Windows (installer + zip + APK): `powershell -ExecutionPolicy Bypass -File ..\tools\build-app.ps1 -Url https://phone.example.org`
+- Linux (tar.gz + AppImage + APK): `LOCALPHONE_URL=https://phone.example.org ../tools/build-app.sh`
+- All of them on GitHub: push a tag like `v1.0.0`
+
+The files end up in `dist/`.
 
 ## Screens
 Phone (dialer, speed dial on long-press 2-9, video call), Contacts + Recents (Support pinned with a verified badge), Messages (groups, attachments, reactions, edit/delete, reply, typing, search, scheduled, pin/mute), Voicemail (playback speed, transcript, call back), Settings (DND + quiet hours, forwarding, ring time, recording, auto-reply, ringtone/volume/keypad tones, notify platforms, directory, number format, Home Assistant webhook, API tokens).

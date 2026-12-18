@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
@@ -22,9 +24,15 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
   }
 
   Future<void> _load() async {
-    final s = await widget.api.settings();
-    final l = await widget.api.linked();
-    if (mounted) setState(() { _s = s; _linked = l; });
+    try {
+      final s = await widget.api.settings();
+      final l = await widget.api.linked();
+      if (mounted) setState(() { _s = s; _linked = l; });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      Navigator.pop(context);
+    }
   }
 
   Future<void> _set(Map<String, dynamic> patch) async {
@@ -41,6 +49,7 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
     return showDialog<String>(context: context, builder: (ctx) => AlertDialog(
       title: Text(title), content: TextField(controller: c, decoration: InputDecoration(hintText: hint)),
       actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
         TextButton(onPressed: () => Navigator.pop(ctx, ''), child: const Text('Clear')),
         FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Save')),
       ]));
@@ -50,6 +59,14 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
     final t = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 22, minute: 0));
     if (t == null) return;
     await _set({key: '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}', 'utcOffsetMinutes': DateTime.now().timeZoneOffset.inMinutes});
+  }
+
+  Future<void> _ownRingtone() async {
+    final f = (await FilePicker.platform.pickFiles(withData: true, type: FileType.audio))?.files.firstOrNull;
+    if (f?.bytes == null) return;
+    Sounds.ringtone = await Sounds.addRingtone(f!.name, f.bytes!);
+    await Sounds.save();
+    if (mounted) setState(() {});
   }
 
   Future<void> _newToken() async {
@@ -80,7 +97,7 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                     TextButton(onPressed: () => _pickTime('dndFrom'), child: const Text('From')),
                     TextButton(onPressed: () => _pickTime('dndTo'), child: const Text('To')),
-                    IconButton(icon: const Icon(Icons.clear), onPressed: () => _set({'dndFrom': null, 'dndTo': null})),
+                    IconButton(tooltip: 'Turn off quiet hours', icon: const Icon(Icons.clear), onPressed: () => _set({'dndFrom': null, 'dndTo': null})),
                   ])),
               SwitchListTile(title: const Text('Favorites can still ring'), value: s['dndAllowFavorites'] == true, onChanged: (v) => _set({'dndAllowFavorites': v})),
               ListTile(title: const Text('Auto-reply while DND'), subtitle: Text(s['autoReply'] ?? 'Off'),
@@ -108,6 +125,11 @@ class _CallSettingsScreenState extends State<CallSettingsScreen> {
               ListTile(title: const Text('Ringtone'), trailing: DropdownButton<String>(value: Sounds.ringtone,
                   items: [for (final e in Sounds.ringtones.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
                   onChanged: (v) { setState(() => Sounds.ringtone = v!); Sounds.save(); Sounds.startRinging().then((_) => Future.delayed(const Duration(seconds: 2), Sounds.stopRinging)); })),
+              ListTile(leading: const Icon(Icons.library_music), title: const Text('Use my own ringtone'), subtitle: const Text('Pick an audio file from this device'), onTap: _ownRingtone),
+              if (Platform.isAndroid)
+                ListTile(title: const Text('Vibration'), trailing: DropdownButton<String>(value: Sounds.vibration,
+                    items: [for (final e in Sounds.vibrations.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                    onChanged: (v) { setState(() => Sounds.vibration = v!); Sounds.save(); })),
               ListTile(title: const Text('Volume'), subtitle: Slider(value: Sounds.volume, onChanged: (v) => setState(() => Sounds.volume = v), onChangeEnd: (_) => Sounds.save())),
               SwitchListTile(title: const Text('Keypad tones'), value: Sounds.keypadTones, onChanged: (v) { setState(() => Sounds.keypadTones = v); Sounds.save(); }),
               SwitchListTile(title: const Text('Message & voicemail sounds'), value: Sounds.messageSounds, onChanged: (v) { setState(() => Sounds.messageSounds = v); Sounds.save(); }),

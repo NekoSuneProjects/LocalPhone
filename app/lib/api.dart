@@ -49,6 +49,9 @@ class DialResult {
   bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail';
 }
 
+/// Set at build time: flutter build ... --dart-define=LOCALPHONE_URL=https://phone.example.org
+const defaultServer = String.fromEnvironment('LOCALPHONE_URL', defaultValue: 'http://localhost:8787');
+
 class Api {
   String baseUrl;
   String? token;
@@ -58,7 +61,7 @@ class Api {
 
   static Future<Api> load() async {
     final p = await SharedPreferences.getInstance();
-    return Api(p.getString('baseUrl') ?? 'http://localhost:8787', p.getString('token'));
+    return Api(p.getString('baseUrl') ?? defaultServer, p.getString('token'));
   }
 
   Future<void> _save() async {
@@ -76,13 +79,40 @@ class Api {
         if (token != null) 'authorization': 'Bearer $token',
       };
 
+  // ---- names + number format for the whole app ----
+  List<Map<String, dynamic>> contactList = [];
+  bool localFormat = false;
+  Map<String, dynamic>? contactFor(String e164) => contactList.where((c) => c['e164'] == e164).firstOrNull;
+
+  /// +1 (202) 555-0142 / +44 7700 900123, or the local form if the user prefers it.
+  String pretty(String e164) {
+    final us = RegExp(r'^\+1(\d{3})(\d{3})(\d{4})$').firstMatch(e164);
+    if (us != null) return '${localFormat ? '' : '+1 '}(${us[1]}) ${us[2]}-${us[3]}';
+    final gb = RegExp(r'^\+44(20|113|161|\d{4})(\d+)$').firstMatch(e164);
+    if (gb != null) {
+      final rest = gb[2]!;
+      final tail = gb[1]!.length == 4 ? rest : '${rest.substring(0, rest.length - 4)} ${rest.substring(rest.length - 4)}';
+      return '${localFormat ? '0' : '+44 '}${gb[1]} $tail';
+    }
+    return e164;
+  }
+
+  String nameOf(String e164) => contactFor(e164)?['name'] as String? ?? pretty(e164);
+
   Future<Map<String, dynamic>> _req(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');
-    final res = switch (method) {
-      'GET' => await http.get(uri, headers: _headers),
-      _ => await http.post(uri, headers: _headers, body: jsonEncode(body ?? {})),
-    };
-    final data = res.body.isEmpty ? <String, dynamic>{} : jsonDecode(res.body) as Map<String, dynamic>;
+    final http.Response res;
+    try {
+      res = await (method == 'GET' ? http.get(uri, headers: _headers) : http.post(uri, headers: _headers, body: jsonEncode(body ?? {}))).timeout(const Duration(seconds: 20));
+    } catch (_) {
+      throw ApiException(0, "Can't reach the LocalPhone server. Check your connection and the server address.", const {});
+    }
+    Map<String, dynamic> data;
+    try {
+      data = res.body.isEmpty ? {} : jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {
+      throw ApiException(res.statusCode, 'That address is not a LocalPhone server.', const {});
+    }
     if (res.statusCode >= 400) throw ApiException(res.statusCode, data['error'] ?? 'Error ${res.statusCode}', data);
     return data;
   }
@@ -104,6 +134,8 @@ class Api {
   Future<void> logout() async {
     token = null;
     me = null;
+    contactList = [];
+    localFormat = false;
     await _save();
   }
 
@@ -125,7 +157,10 @@ class Api {
 
   Future<String> linkCode() async => (await _req('POST', '/api/link/code'))['code'];
   Future<List<Map<String, dynamic>>> linked() async => ((await _req('GET', '/api/linked'))['linked'] as List).cast();
-  Future<Map<String, dynamic>> sipCredentials([String? e164]) => _req('POST', '/api/sip/credentials', {if (e164 != null) 'e164': e164});
+  Future<Map<String, dynamic>> sipCredentials({bool reset = false}) => _req('POST', '/api/sip/credentials', {'reset': reset});
+  /// Tell the other side's app that our camera or screen is on or off.
+  Future<void> callMedia(String to, String video) => _req('POST', '/api/calls/media', {'to': to, 'video': video});
+  Future<void> pickup() => _req('POST', '/api/calls/pickup');
   Future<List<Map<String, dynamic>>> suggestNumbers() async => ((await _req('GET', '/api/numbers/suggest'))['numbers'] as List).cast();
   Future<void> claimNumber(String e164) => _req('POST', '/api/numbers/claim', {'e164': e164});
 
@@ -136,15 +171,49 @@ class Api {
   /// Streamable URL (the server accepts ?token= for media players that can't send headers).
   String voicemailAudioUrl(int id) => '$baseUrl/api/voicemail/$id/audio?token=${Uri.encodeQueryComponent(token ?? '')}';
   Future<List<Map<String, dynamic>>> calls() async => ((await _req('GET', '/api/calls'))['calls'] as List).cast();
-  Future<List<Map<String, dynamic>>> contacts() async => ((await _req('GET', '/api/contacts'))['contacts'] as List).cast();
-  Future<void> saveContact(String number, String name, {bool favorite = false, int? speedDial}) =>
-      _req('POST', '/api/contacts', {'number': number, 'name': name, 'favorite': favorite, 'speedDial': speedDial});
+  Future<List<Map<String, dynamic>>> contacts() async => contactList = ((await _req('GET', '/api/contacts'))['contacts'] as List).cast();
+  Future<void> saveContact(String number, String name, {bool favorite = false, int? speedDial, String? ringtone}) =>
+      _req('POST', '/api/contacts', {'number': number, 'name': name, 'favorite': favorite, 'speedDial': speedDial, 'ringtone': ringtone});
   Future<void> removeContact(String e164) => _req('POST', '/api/contacts/remove', {'e164': e164});
   Future<Map<String, dynamic>> clickToCall(String to) => _req('POST', '/api/calls/click-to-call', {'to': to});
 
   // ---- settings / safety ----
-  Future<Map<String, dynamic>> settings() => _req('GET', '/api/settings');
-  Future<Map<String, dynamic>> saveSettings(Map<String, dynamic> patch) => _req('POST', '/api/settings', patch);
+  Future<Map<String, dynamic>> settings() async {
+    final s = await _req('GET', '/api/settings');
+    localFormat = s['displayFormat'] == 'local';
+    return s;
+  }
+  Future<List<Map<String, dynamic>>> directory(String q) async =>
+      ((await _req('GET', '/api/directory?q=${Uri.encodeQueryComponent(q)}'))['results'] as List).cast();
+
+  // ---- account ----
+  Future<void> changePassword(String old, String next) async {
+    token = (await _req('POST', '/api/account/password', {'password': old, 'newPassword': next}))['token'];
+    await _save();
+  }
+  Future<void> deleteAccount(String password) => _req('POST', '/api/account/delete', {'password': password});
+  Future<void> releaseNumber(String e164) => _req('POST', '/api/numbers/release', {'e164': e164});
+
+  // ---- voicemail greeting ----
+  Future<Map<String, dynamic>> greeting() => _req('GET', '/api/voicemail/greeting');
+  Future<void> deleteGreeting() => _req('POST', '/api/voicemail/greeting/delete');
+  Future<void> uploadGreeting(List<int> wav) => _upload('/api/voicemail/greeting', wav, 'audio/wav');
+
+  // ---- admin ----
+  Future<List<Map<String, dynamic>>> adminUsers(String q) async => ((await _req('GET', '/api/admin/users?q=${Uri.encodeQueryComponent(q)}'))['users'] as List).cast();
+  Future<void> adminRole(String username, String role) => _req('POST', '/api/admin/role', {'username': username, 'role': role});
+  Future<void> adminExtension(String username, String ext) => _req('POST', '/api/admin/extension', {'username': username, 'extension': ext});
+  Future<void> adminNumber(String action, String e164, {String? username}) => _req('POST', '/api/admin/number/$action', {'e164': e164, if (username != null) 'username': username});
+  Future<List<Map<String, dynamic>>> adminReports() async => ((await _req('GET', '/api/admin/reports'))['reports'] as List).cast();
+  Future<List<Map<String, dynamic>>> adminUsage() async => ((await _req('GET', '/api/admin/usage'))['usage'] as List).cast();
+  Future<Map<String, dynamic>> holdMusic() => _req('GET', '/api/admin/hold-music');
+  Future<void> addHoldMusic(String name, List<int> wav) => _upload('/api/admin/hold-music?name=${Uri.encodeQueryComponent(name)}', wav, 'audio/wav');
+  Future<void> deleteHoldMusic(String name) => _req('POST', '/api/admin/hold-music/delete', {'name': name});
+  Future<Map<String, dynamic>> saveSettings(Map<String, dynamic> patch) async {
+    final s = await _req('POST', '/api/settings', patch);
+    localFormat = s['displayFormat'] == 'local';
+    return s;
+  }
   Future<void> block(String number) => _req('POST', '/api/blocks', {'number': number});
   Future<void> report(String number, String reason) => _req('POST', '/api/reports', {'number': number, 'reason': reason});
 
@@ -166,20 +235,27 @@ class Api {
   Future<List<Map<String, dynamic>>> search(String q) async =>
       ((await _req('GET', '/api/messages/search?q=${Uri.encodeQueryComponent(q)}'))['messages'] as List).cast();
   Future<void> schedule(String to, String body, DateTime at) => _req('POST', '/api/messages/schedule', {'to': to, 'body': body, 'sendAt': at.millisecondsSinceEpoch});
-  Future<void> threadSettings(String peer, {bool? pinned, bool? archived, int? mutedUntil}) =>
-      _req('POST', '/api/threads', {'peer': peer, if (pinned != null) 'pinned': pinned, if (archived != null) 'archived': archived, if (mutedUntil != null) 'mutedUntil': mutedUntil});
+  Future<void> threadSettings(String peer, {bool? pinned, bool? archived, int? mutedUntil, bool unmute = false}) =>
+      _req('POST', '/api/threads', {'peer': peer, if (pinned != null) 'pinned': pinned, if (archived != null) 'archived': archived, if (mutedUntil != null || unmute) 'mutedUntil': mutedUntil});
+  Future<Map<String, Map<String, dynamic>>> threads() async =>
+      {for (final t in ((await _req('GET', '/api/threads'))['threads'] as List).cast<Map<String, dynamic>>()) t['peer'] as String: t};
   String mediaUrl(String id) => '$baseUrl/api/media/$id?token=${Uri.encodeQueryComponent(token ?? '')}';
 
   /// Upload a photo/video/file for MMS. Returns the media id.
   Future<String> uploadMedia(List<int> bytes, String mime, String name) async {
-    final res = await http.post(Uri.parse('$baseUrl/api/media?name=${Uri.encodeQueryComponent(name)}'),
-        headers: {'content-type': mime, if (token != null) 'authorization': 'Bearer $token'}, body: bytes);
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode >= 400) throw ApiException(res.statusCode, data['error'] ?? 'Upload failed', data);
+    final data = await _upload('/api/media?name=${Uri.encodeQueryComponent(name)}', bytes, mime);
     return data['id'] as String;
   }
 
+  Future<Map<String, dynamic>> _upload(String path, List<int> bytes, String mime) async {
+    final res = await http.post(Uri.parse('$baseUrl$path'), headers: {'content-type': mime, if (token != null) 'authorization': 'Bearer $token'}, body: bytes);
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode >= 400) throw ApiException(res.statusCode, data['error'] ?? 'Upload failed', data);
+    return data;
+  }
+
   Future<Map<String, dynamic>> createApiToken(String name) => _req('POST', '/api/tokens', {'name': name});
+  Future<void> unregisterPush(String pushToken) => _req('POST', '/api/push/unregister', {'token': pushToken});
   Future<void> registerPush(String pushToken, String platform) => _req('POST', '/api/push/register', {'token': pushToken, 'platform': platform});
 
   /// Live events (new texts, voicemail, missed calls). Reconnects automatically.

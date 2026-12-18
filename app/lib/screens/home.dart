@@ -26,6 +26,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _unreadTexts = 0;
   StreamSubscription? _events;
   bool _dnd = false;
+  bool _callOpen = false;
   final _messagesKey = GlobalKey<MessagesScreenState>();
   final _vmKey = GlobalKey<VoicemailScreenState>();
   final _contactsKey = GlobalKey<ContactsScreenState>();
@@ -36,26 +37,22 @@ class _HomeScreenState extends State<HomeScreen> {
     Sounds.load();
     widget.api.refreshMe().then((u) {
       if (mounted) setState(() {});
-      widget.sip.connect(u.displayName);
-      PushService.start(widget.api);
-      DesktopTray.start(onShow: () {}, onQuit: () {});
+      _setupCalling(u.displayName);
+      PushService.start(widget.api, onAnswer: _answerFromLockScreen, onDecline: widget.sip.hangup).catchError((_) {});
     }).catchError((e) {
       if (e is ApiException && e.status == 401) widget.onLogout();
     });
-    widget.api.settings().then((s) => _dnd = s['dnd'] == true).catchError((_) => false);
-    widget.sip.onIncoming = (call, waiting) {
-      if (waiting) {
-        Sounds.callWaiting();
-        if (mounted) setState(() {});
-        return;
-      }
-      if (!mounted) return;
-      Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true,
-          builder: (_) => CallScreen(sip: widget.sip, title: widget.sip.remoteOf(call), incoming: true)));
+    DesktopTray.start();
+    widget.sip.onVideo = (number, video) => widget.api.callMedia('+$number', video.name).catchError((_) {}); // only a hint
+    widget.sip.onNotice = (m) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
     };
+    _loadDnd();
     _events = widget.api.events().listen((ev) {
       final d = ev['data'] as Map<String, dynamic>;
       final type = ev['type'];
+      if (type == 'call.media') return widget.sip.remoteVideo((d['from'] as String).replaceFirst('+', ''), d['video'] != 'off');
+      if (type == 'call.incoming' || type == 'call.answered') return; // the SIP connection handles ringing
       if (type == 'typing' || type == 'message.updated' || type == 'message.status') {
         _messagesKey.currentState?.onLiveEvent(ev);
         return;
@@ -65,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _contactsKey.currentState?.reload();
       if (!mounted) return;
       if (type == 'message.new' && d['muted'] != true) { Sounds.message(dnd: _dnd); setState(() => _unreadTexts++); }
+      _loadDnd();
       if (type == 'voicemail.new') Sounds.voicemail(dnd: _dnd);
       final text = switch (type) {
         'message.new' => d['muted'] == true ? null : '💬 ${d['groupName'] != null ? '[${d['groupName']}] ' : ''}${d['fromName']}: ${d['body']}',
@@ -80,8 +78,49 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.sip.addListener(_onSip);
   }
 
+  Future<void> _loadDnd() async {
+    try {
+      _dnd = (await widget.api.settings())['dnd'] == true;
+    } catch (_) {}
+  }
+
+  /// Calling works right after login: the server gives every device of a number the same SIP login (and fresh TURN access).
+  Future<void> _setupCalling(String name) async {
+    try {
+      await SipService.saveCredentials(await widget.api.sipCredentials());
+    } catch (_) {} // offline: use the saved login
+    await widget.sip.connect(name);
+  }
+
+  /// Answer was tapped on the lock screen. If the call already reached us, take it; otherwise ask the server to send it here.
+  Future<void> _answerFromLockScreen() async {
+    if (widget.sip.current?.ringing == true) return widget.sip.answer();
+    widget.sip.autoAnswer();
+    try {
+      if (!await widget.sip.waitRegistered()) throw ApiException(0, 'Could not connect the call', const {});
+      await widget.api.pickup();
+    } catch (e) {
+      PushService.callEnded();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
   void _onSip() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    final c = widget.sip.current;
+    if (c == null || _callOpen) return;
+    _callOpen = true;
+    if (c.incoming) {
+      c.title = widget.api.contactFor('+${c.number}')?['name'] as String? ?? c.title;
+      DesktopTray.showWindow();
+    }
+    Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallScreen(sip: widget.sip, api: widget.api, silent: _dnd))).then((_) {
+      _callOpen = false;
+      PushService.callEnded();
+      _contactsKey.currentState?.reload();
+      if (widget.sip.current != null) _onSip();
+    });
   }
 
   @override
@@ -98,23 +137,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final pages = [
       DialerScreen(api: widget.api, sip: widget.sip),
       ContactsScreen(key: _contactsKey, api: widget.api, sip: widget.sip),
-      MessagesScreen(key: _messagesKey, api: widget.api),
+      MessagesScreen(key: _messagesKey, api: widget.api, sip: widget.sip),
       VoicemailScreen(key: _vmKey, api: widget.api, sip: widget.sip),
       SettingsScreen(api: widget.api, sip: widget.sip, onLogout: widget.onLogout),
     ];
     return Scaffold(
       appBar: AppBar(
-        title: Text(me?.primary == null ? 'LocalPhone' : '${me!.primary!.flag} ${me.primary!.display}'),
+        title: Text(me?.primary == null ? 'LocalPhone' : '${me!.primary!.flag} ${widget.api.pretty(me.primary!.e164)}'),
         actions: [
-          if (widget.sip.waiting != null) ...[
-            TextButton.icon(onPressed: widget.sip.swapToWaiting, icon: const Icon(Icons.swap_calls), label: const Text('Answer waiting call')),
-            IconButton(onPressed: widget.sip.declineWaiting, icon: const Icon(Icons.call_end, color: Colors.red)),
-          ],
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Tooltip(
-              message: widget.sip.registered ? 'Ready for calls' : 'Calling not connected (set up in Settings)',
-              child: Icon(Icons.circle, size: 12, color: widget.sip.registered ? Colors.green : Colors.grey),
+              excludeFromSemantics: true,
+              message: widget.sip.registered ? 'Ready for calls' : 'Calling not connected',
+              child: Icon(widget.sip.registered ? Icons.phone_enabled : Icons.phone_disabled, size: 20, color: widget.sip.registered ? Colors.green : Colors.grey,
+                  semanticLabel: widget.sip.registered ? 'Ready for calls' : 'Calling not connected'),
             ),
           ),
         ],

@@ -77,7 +77,9 @@ test('texts and incoming calls are pushed to registered devices; dead tokens rem
   const types = sent.map((s) => s.msg.data.type).sort();
   assert.deepEqual(types, ['call.incoming', 'message.new']);
   assert.equal(sent.find((s) => s.msg.data.type === 'message.new').msg.notification.body, 'ping');
-  assert.equal((db.prepare("SELECT COUNT(*) n FROM push_tokens WHERE token LIKE 'dead%'").get() as any).n, 0);
+  const dead = () => (db.prepare("SELECT COUNT(*) n FROM push_tokens WHERE token LIKE 'dead%'").get() as any).n;
+  for (let i = 0; i < 100 && dead(); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dead(), 0);
   app.server.close();
   fake.close();
 });

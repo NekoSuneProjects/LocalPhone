@@ -5,6 +5,7 @@
 #   LOCALPHONE_SIP_DOMAIN    default localphone.local (must equal the server's LOCALPHONE_SIP_DOMAIN)
 #   LOCALPHONE_ESL_PASSWORD  (set it!) ESL listens on 127.0.0.1 only
 #   LOCALPHONE_BOT_IPS       extra IPs/CIDRs for the Discord bot (comma separated), e.g. 172.18.0.5
+#   LOCALPHONE_MOH_DIR       hold-music folder shared with the server (optional)
 #   RTP_START / RTP_END      RTP port range (default 16384-16484)
 set -eu
 C=/etc/freeswitch
@@ -30,6 +31,12 @@ sed -i -E "s|(<param name=\"listen-ip\" value=\")[^\"]*\"|\1127.0.0.1\"|" "$C/au
 # RTP range (stock lines are commented out: replace commented or not)
 sed -i -E "s|(<!-- *)?<param name=\"rtp-start-port\" value=\"[^\"]*\"/>( *-->)?|<param name=\"rtp-start-port\" value=\"$RS\"/>|" "$C/autoload_configs/switch.conf.xml"
 sed -i -E "s|(<!-- *)?<param name=\"rtp-end-port\" value=\"[^\"]*\"/>( *-->)?|<param name=\"rtp-end-port\" value=\"$RE\"/>|" "$C/autoload_configs/switch.conf.xml"
+
+# Hold music on a volume shared with the server, so admins can upload tracks in the app.
+if [ -n "${LOCALPHONE_MOH_DIR:-}" ] && [ -d "$LOCALPHONE_MOH_DIR" ]; then
+  cp -n /usr/share/freeswitch/sounds/music/localphone/8000/*.wav "$LOCALPHONE_MOH_DIR/" 2>/dev/null || true
+  sed -i -E "s|(<directory name=\"moh\" path=\")[^\"]*\"|\1$(esc "$LOCALPHONE_MOH_DIR")\"|" "$C/autoload_configs/local_stream.conf.xml"
+fi
 
 # Extra trusted bot IPs (only added once)
 if [ -n "${LOCALPHONE_BOT_IPS:-}" ] && ! grep -q 'lp-bot-extra' "$C/autoload_configs/acl.conf.xml"; then

@@ -32,7 +32,7 @@ export interface Ctx { req: IncomingMessage; url: URL; params: string[]; body: a
 export interface LinkedAccount { platform: string; platformUserId: string }
 /** Everything pushed to apps (/api/events) and bot bridges (/api/bridge/events). */
 export interface LpEvent {
-  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'call.answered' | 'typing';
+  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'call.answered' | 'call.media' | 'typing';
   recipientUserId: number | null;
   recipientLinked: LinkedAccount[];
   data: Record<string, unknown>;

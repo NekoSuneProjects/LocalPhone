@@ -22,8 +22,9 @@
     <param name="force-subscription-domain" value="$${domain}"/>
     <param name="force-register-db-domain" value="$${domain}"/>
     <param name="challenge-realm" value="auto_from"/>
-    <param name="inbound-codec-prefs" value="OPUS,G722,PCMU,PCMA"/>
-    <param name="outbound-codec-prefs" value="OPUS,G722,PCMU,PCMA"/>
+    <!-- VP8 = video calls and screen share (passed through, not re-encoded) -->
+    <param name="inbound-codec-prefs" value="OPUS,G722,PCMU,PCMA,VP8"/>
+    <param name="outbound-codec-prefs" value="OPUS,G722,PCMU,PCMA,VP8"/>
     <param name="multiple-registrations" value="contact"/>
     <param name="apply-nat-acl" value="nat.auto"/>
     <param name="local-network-acl" value="localnet.auto"/>

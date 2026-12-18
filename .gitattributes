@@ -1,0 +1,8 @@
+* text=auto
+# These run inside Linux: Windows line endings break them.
+*.sh text eol=lf
+freeswitch/** text=auto eol=lf
+Dockerfile text eol=lf
+*.wav binary
+*.png binary
+*.ico binary

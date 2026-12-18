@@ -27,10 +27,13 @@ npm test
 | GET | `/api/events` | ✅ (or `?token=`) | Live events (Server-Sent Events): `message.new`, `voicemail.new`, `call.missed` |
 | POST | `/api/messages/:id/read` | ✅ | Mark read |
 | POST | `/api/link/code` · GET `/api/linked` | ✅ | 6-digit code for `/link` in Discord/Matrix/Stoat |
-| POST | `/api/sip/credentials` | ✅ | New SIP login for the app/desk phone (password shown once) |
+| POST | `/api/sip/credentials` | ✅ | SIP login for the app/desk phone, the same on every device; `{reset:true}` makes a new one and logs the others out |
 | GET | `/api/voicemail` · `/api/voicemail/:id/audio` | ✅ | Voicemail list / audio; POST `/:id/heard`, `/:id/delete` |
+| POST | `/api/account/password`, `/api/account/delete` | ✅ | `{password, newPassword}` / `{password}` |
+| GET/POST | `/api/voicemail/greeting` | ✅ | Custom greeting (16-bit PCM WAV body); POST `/api/voicemail/greeting/delete` |
 | GET/POST | `/api/blocks`, `/api/blocks/remove` | ✅ | Block numbers (texts + calls) |
 | POST | `/api/admin/role`, `/api/admin/number/{reserve,assign,revoke}` | admin | Staff roles, vanity numbers |
+| GET/POST | `/api/admin/users?q=`, `/api/admin/extension`, `/api/admin/hold-music` | admin | Find people, support extensions, hold-music upload |
 | GET | `/api/admin/usage`, `/api/admin/blocked-attempts` | admin | Pool usage per area code, emergency attempt counts |
 | POST | `/api/bridge/*` | service key | Used by the bot bridge (register, link, unlink, me, messages, inbox, dial/check, support/reply), plus GET `/api/bridge/events` |
 | POST | `/api/fs/xml` | service key (Basic) | FreeSWITCH mod_xml_curl: dialplan + SIP directory |

@@ -222,6 +222,19 @@ export function createFeatures(h: Helpers) {
       return { ok: true };
     }],
 
+    // ----- in a call: "my camera / screen is now on (or off)", so the other app shows or hides the picture -----
+    ['POST', /^\/api\/calls\/media$/, (ctx) => {
+      const u = h.requireUser(ctx);
+      const from = h.pickFrom(u, ctx.body.from);
+      const video = String(ctx.body.video ?? '');
+      if (!['off', 'camera', 'screen'].includes(video)) throw new HttpError(400, 'video must be off, camera or screen');
+      const to = numbering.toE164(String(ctx.body.to ?? ''), u.country);
+      const o = to ? h.ownerOf(to) : undefined;
+      // Only a hint: the app ignores it unless it is in a call with this number.
+      if (o?.user_id) h.emit({ type: 'call.media', recipientUserId: o.user_id, recipientLinked: [], data: { from, to, video } });
+      return { ok: true };
+    }],
+
     // ----- edit / delete / react / search -----
     ['POST', /^\/api\/messages\/(\d+)\/edit$/, (ctx) => {
       const u = h.requireUser(ctx);

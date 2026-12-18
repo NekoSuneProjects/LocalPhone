@@ -179,3 +179,23 @@ test('carousels, deleted rich content, staff extensions, private webhooks', asyn
   for (const h of ['127.0.0.1', '10.0.0.1', '192.168.1.5', '169.254.169.254', '[::1]', '[::ffff:127.0.0.1]', 'localhost']) assert.equal(await isPublicHost(h), false, h);
   assert.equal(await isPublicHost('93.184.216.34'), true);
 });
+
+test('video calls: the "video call" mark reaches the callee, and camera/screen on-off reaches their app', async () => {
+  const a = await reg('vid_a');
+  const b = await reg('vid_b');
+  const dial = (extra: Record<string, string>) => fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1), ...extra });
+  assert.ok((await dial({ 'variable_sip_h_X-LP-Video': '1' })).includes('nolocal:sip_h_X-LP-Video=1'));
+  assert.ok(!(await dial({})).includes('X-LP-Video'));
+  assert.ok(!(await dial({ 'variable_sip_h_X-LP-Video': '1,evil=2' })).includes('evil'));
+
+  const ctrl = new AbortController();
+  const r = await fetch(`${base}/api/events?token=${encodeURIComponent(b.token)}`, { signal: ctrl.signal });
+  const reader = r.body!.getReader();
+  assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'screen' }, a.token)).status, 200);
+  let buf = '';
+  while (!buf.includes('call.media')) buf += new TextDecoder().decode((await reader.read()).value);
+  ctrl.abort();
+  assert.deepEqual(JSON.parse(/data: (.*)/.exec(buf)![1]!).data, { from: a.num, to: b.num, video: 'screen' });
+  assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'x' }, a.token)).status, 400);
+  assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'off', from: b.num }, a.token)).status, 400); // not my number
+});

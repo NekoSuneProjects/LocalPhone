@@ -365,21 +365,20 @@ test('RCS-style: rich cards, quick replies, location, voice notes, delivered/rea
     const r = await fetch(`${base}/api/events?token=${encodeURIComponent(token)}`, { signal: ctrl.signal });
     const reader = r.body!.getReader();
     const done = (async () => { let b = ''; while (!until(b)) b += new TextDecoder().decode((await reader.read()).value); ctrl.abort(); return b; })();
-    return done;
+    return { done }; // wrapped, so `await listen()` means "connected", not "finished"
   };
-  const senderEvents = listen(s1.data.token, (b) => b.includes('"status":"delivered"') && b.includes('"status":"read"'));
-  const recipientEvents = listen(s2.data.token, (b) => b.includes('event: message.new'));
-  await new Promise((r) => setTimeout(r, 50));
+  const senderEvents = await listen(s1.data.token, (b) => b.includes('"status":"delivered"') && b.includes('"status":"read"'));
+  const recipientEvents = await listen(s2.data.token, (b) => b.includes('event: message.new'));
 
   const sent = await call('POST', '/api/messages', { to: bNum, body: '', rich: {
     card: { title: 'Game night?', description: 'Friday 8pm', actions: [{ type: 'reply', label: "I'm in", value: "I'm in!" }, { type: 'location', label: 'Where', value: '51.5074,-0.1278' }] },
     suggestions: ['Yes', 'No', 'Maybe'], location: { lat: 51.5074, lng: -0.1278, label: 'My place' } } }, s1.data.token);
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   assert.equal(sent.data.rich.card.actions.length, 2);
-  const rec = await recipientEvents;
+  const rec = await recipientEvents.done;
   assert.ok(rec.includes('Game night?'));
   await call('POST', `/api/messages/${sent.data.id}/read`, {}, s2.data.token);
-  const evs = await senderEvents;
+  const evs = await senderEvents.done;
   assert.ok(evs.includes('event: message.status'));
 
   const list = await call('GET', `/api/messages?with=${encodeURIComponent(bNum)}`, undefined, s1.data.token);

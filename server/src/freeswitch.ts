@@ -78,6 +78,8 @@ export interface DialplanDeps {
 }
 
 const SIT = 'tone_stream://%(274,0,913.8);%(274,0,1370.6);%(380,0,1776.7)';
+/** The Discord bot speaks G.711 audio only: don't offer it video. */
+const botLeg = (e164: string, bot: string) => `[absolute_codec_string=PCMU]sofia/localphone/sip:${sipUser(e164)}@${bot}`;
 const vm = (e164: string): Action => ['voicemail', `default \${domain_name} ${sipUser(e164)}`];
 
 export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string {
@@ -178,7 +180,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       const bot = deps.botTarget(r.e164);
       if (line) {
         vars.lp_log_id = String(deps.logCall(from, r.e164, 'server_line'));
-        return extension('lp-server-line', bot ? [['bridge', `sofia/localphone/sip:${sipUser(r.e164)}@${bot}`], ...toVoicemail(r.e164)] : [['answer'], ...toVoicemail(r.e164)], vars);
+        return extension('lp-server-line', bot ? [['bridge', botLeg(r.e164, bot)], ...toVoicemail(r.e164)] : [['answer'], ...toVoicemail(r.e164)], vars);
       }
 
       // Do Not Disturb (favorites may still ring) -> straight to voicemail.
@@ -203,8 +205,10 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
 
       const targets: string[] = [];
       if (st?.forwardTo !== 'discord' || !bot) targets.push(`user/${sipUser(r.e164)}@\${domain_name}`);
-      if (bot) targets.push(`sofia/localphone/sip:${sipUser(r.e164)}@${bot}`);
+      if (bot) targets.push(botLeg(r.e164, bot));
       const actions: Action[] = [];
+      // App calls always carry a video line, so the app says in a header whether the caller pressed "Video call".
+      if (params.get('variable_sip_h_X-LP-Video') === '1') actions.push(['export', 'nolocal:sip_h_X-LP-Video=1']);
       if (st?.record) {
         // Both sides are told the call is recorded.
         vars.RECORD_STEREO = 'true';

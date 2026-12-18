@@ -1,7 +1,8 @@
 # LocalPhone — TODO
 
 > [x] = done, [~] = partly done (the note says what is missing), [ ] = not started.
-> Tested: server (23 tests) + bridge (5 tests) pass. NOT tested yet: anything that needs a live FreeSWITCH, Discord voice, or a Flutter build.
+> Tested: server (33 tests), bridge (5 tests) and app (5 tests, analyzer clean) pass; the Windows app and Android APK build, and the app was checked against a real local server (accounts, texts, settings, admin).
+> NOT tested yet: anything that needs a live FreeSWITCH, Discord, Firebase or real phones. Do the checklist in section 7 before a public release.
 
 
 Private phone network (Talkatone-style) for Windows, Linux and Android, plus a Discord bot.
@@ -122,8 +123,8 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
   - US/+1: 440+480 Hz, 2s on / 4s off
   - UK/+44: 400+450 Hz double ring (0.4s on, 0.2s off, 0.4s on, 2s off)
   - Fallback: the default from the country plan file
-- [~] (3 built-in ringtones; per-contact field in API, custom upload not done) **Ringtone** (person being called): default ringtones + custom upload + per-contact ringtone
-- [~] (system call UI vibrates; no custom pattern) Vibration pattern on Android
+- [x] (3 built-in ringtones + your own audio file, per-contact choice) **Ringtone** (person being called): default ringtones + custom upload + per-contact ringtone
+- [x] (pattern choice in call settings; the lock-screen call UI uses the system pattern) Vibration pattern on Android
 - [x] **Busy tone** (other side on a call / DND)
 - [x] **Call failed / not in network:** error tone + message ("The number you dialed is not in service")
 - [x] **Call waiting beep** while on a call
@@ -132,7 +133,7 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
 - [x] **Message / voicemail notification sounds** (different from the ringtone)
 - [x] Server-side "early media" (FreeSWITCH plays ringback) so it also works for Discord calls; the app plays it locally as a fallback
 - [x] Discord: bot plays the ringback in the voice channel while calling the app user; the support line plays hold music
-- [~] (generated hold music; admins drop extra files in the folder (no upload UI)) **Hold music** (support line + when on hold); admin can upload custom tracks
+- [x] (generated hold music; admins upload WAV tracks in Settings > Admin) **Hold music** (support line + when on hold); admin can upload custom tracks
 - [x] Settings: volume, on/off for each sound, silent mode respects DND
 - [x] (tools/gen-sounds.ts) Audio files: royalty-free / own-made only (Opus/OGG + WAV), stored in `assets/sounds/`
 
@@ -166,14 +167,14 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
 
 ## 4b. Voicemail (details)
 - [x] Unanswered or declined after X seconds (configurable): go to voicemail
-- [~] (record via *86 voicemail menu; no in-app recorder) Custom greeting: record in the app or upload; default TTS greeting ("You reached +1...")
+- [x] (record in the app, upload a WAV, or dial *86) Custom greeting: record in the app or upload; default TTS greeting ("You reached +1...")
 - [x] Store as Opus/MP3 files + DB row (from, to, duration, heard/unheard)
 - [x] (LOCALPHONE_WHISPER_CMD) Auto-transcription (Whisper, run locally) so voicemail text shows in the app and Discord
 - [x] App: voicemail inbox, play, speed control, delete, call back, save
-- [~] (DM + Call back done; audio file + transcript to do) Discord: bot DMs "New voicemail from +1..." with audio file + transcript + [Call back] button
+- [x] Discord: bot DMs "New voicemail from +1..." with audio file + transcript + [Call back] button
 - [x] Discord-linked numbers: if the bot can't reach the user, send to voicemail
 - [x] Dial own number or `*86` to check voicemail by phone (PIN)
-- [~] (app badges done; no Discord /voicemail command) Unread badge counts (app + Discord `/voicemail`)
+- [x] Unread badge counts (app + Discord `/voicemail`)
 
 ## 4c. Texting (SMS-style, all internal)
 - [x] 1-to-1 texts: App <-> App, App <-> Discord
@@ -186,7 +187,7 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
 - [x] Search messages, pin/archive/mute threads
 - [x] Auto-reply (when DND or away)
 - [x] Scheduled texts
-- [~] (attachments both ways; groups go to DMs, not Discord threads) Discord: attachments from Discord go to app MMS and the other way; group threads map to a Discord thread/channel
+- [x] (`/group thread` makes a private Discord thread for a group) Discord: attachments from Discord go to app MMS and the other way; group threads map to a Discord thread/channel
 
 ## 4c2. RCS-style messaging (inside LocalPhone only)
 Real RCS goes through phone carriers / Google Jibe, which LocalPhone never touches, so these are RCS features on our own network.
@@ -199,23 +200,23 @@ Real RCS goes through phone carriers / Google Jibe, which LocalPhone never touch
 - [x] Safety: card buttons can't dial emergency or outside numbers; only https links; content validated on the server
 - [x] Text fallback for platforms without buttons (Matrix, Stoat, Root/relay)
 - [x] Already done before: typing indicator, reactions, replies, edit/delete, high-quality media, groups
-- [ ] Rich cards from the app composer (cards are sent by support staff/bots via the API for now)
-- [ ] Carousels (several cards side by side)
+- [x] Rich cards from the app composer (+ button in a chat > Card with buttons)
+- [x] Carousels (2-10 cards side by side; embeds in Discord, text elsewhere)
 
 ## 4d. More phone features
 - [x] Call waiting + switch between calls
-- [~] (blind transfer + 3-way via conference; no attended transfer) Call transfer (blind + attended) and 3-way merge
+- [x] (attended transfer not tested against a live FreeSWITCH) Call transfer (blind + attended) and 3-way merge
 - [x] Call forwarding (to another number, to Discord, or always to voicemail)
 - [x] Caller ID name (CNAM) from the user profile / Discord name
 - [x] Block numbers, spam reporting
 - [x] Do Not Disturb schedule + favorites that can bypass it
-- [~] (video calls via sip_ua; no screen share) Video calls (WebRTC) in the app; screen share (desktop)
+- [x] (camera or screen on/off at any time, also in a voice call; Windows, Linux (X11) and Android) Video calls (WebRTC) in the app; screen share (desktop)
 - [x] Call recording (with an on-screen notice to both sides)
 - [x] Speed dial, favorites, recent calls
 - [x] Multiple numbers per account (e.g. personal + Discord-server line)
 - [x] (support line menu) IVR menus for server numbers ("Press 1 for support channel...")
-- [~] (only menu digits on the support line; no per-user extensions) Extensions (e.g. +1 ... 555-0100 ext. 12)
-- [~] (see Ringtone above) Ringtones + per-contact ringtones
+- [x] (staff extensions, set in Settings > Admin, dialed in the support menu) Extensions (e.g. +1 ... 555-0100 ext. 12)
+- [x] Ringtones + per-contact ringtones
 - [x] Number directory / lookup (opt-in)
 - [x] (server serves it at /: texts, voicemail, click-to-call; no in-browser audio) Web client (browser) for later
 
@@ -280,9 +281,37 @@ Build the bot as **one core + adapters**, so every platform gets the same featur
 1. [~] FreeSWITCH + 2 test numbers (configs ready in `freeswitch/`; needs a Linux server to run)
 2. [x] DB + auth API + "only internal numbers" dialplan + number generator + hard-coded support line
 3. [x] Bot text bridge (both ways): Discord, Matrix, Stoat (Stoat untested live)
-4. [~] Flutter app: everything written, not compiled yet (run `flutter analyze`)
+4. [x] Flutter app: compiles, analyzer clean, tests pass
 5. [x] Bot voice: App calls Discord (not tested with live Discord + FreeSWITCH)
 6. [x] Bot voice: Discord calls App (`/call`, callback)
 7. [x] Push notifications, voicemail (+ transcription), conference
 7b. [x] MMS / group texts, call waiting / transfer / forwarding, video calls
-8. [~] Package: Docker images built by GitHub Actions (server, bridge, FreeSWITCH) + app build scripts/installer ready (`tools/build-app.ps1`, `tools/build-app.sh`); needs Flutter to run
+8. [x] Package: Docker images (`.github/workflows/docker.yml`) and Windows/Linux/Android apps (`.github/workflows/app.yml`) built by GitHub Actions; a `v*` tag makes a draft release
+
+## 7. Before the first public release
+Things only the owner can do:
+- [ ] Linux VPS with a public IP + domain; fill in `.env` and start `docker compose` (section "Docker" in README.md)
+- [ ] Free SignalWire token, saved as the repository secret `SIGNALWIRE_TOKEN` (FreeSWITCH image)
+- [ ] Android signing key as repository secrets (app/README.md). Keep a backup: without it, installed apps can never be updated
+- [ ] Firebase project (`GOOGLE_SERVICES_JSON` secret + server key) so Android rings while the app is closed
+- [ ] Discord bot token
+- [ ] Repository variable `LOCALPHONE_URL` = `https://your-domain`, so the app starts with the right server
+- [ ] Privacy policy page (app stores require one: the app uses microphone, camera, location and stores messages)
+
+Live test with two phones/PCs, on different networks (Wi-Fi and mobile data):
+- [ ] Call both ways, hear each other; hang up from either side; decline goes to voicemail
+- [ ] Dial 911 and 999: warning, no call
+- [ ] Android with the app closed and the screen locked: it rings, Answer connects the call
+- [ ] Android: during a call, open another app and lock the screen: the other side still hears you (CallService.kt keeps microphone, camera and screen share going)
+- [ ] Hold (music plays), blind + attended transfer, merge, call waiting, video, screen share
+- [ ] Video through FreeSWITCH (VP8): camera on/off from a voice call, screen share from Android, Windows and Linux, video call between two networks
+- [ ] Voicemail: custom greeting, message arrives, deleting it works
+- [ ] Discord: text both ways, `/call`, `/voicemail`, `/group thread`
+- [ ] Screen reader (TalkBack / Narrator) through login, a call and a text
+
+Open on purpose:
+- [ ] GIF picker (needs an API key from a GIF service; GIFs can be attached as files)
+- [ ] Australia +61 (check ACMA's current list first: https://www.acma.gov.au/phone-numbers-use-tv-shows-films-and-creative-works)
+- [ ] Opus end to end for Discord calls (G.711 today), forced SRTP for desk phones
+- [ ] Screen share on Linux Wayland (the WebRTC library only captures X11 today), sharing the computer's sound
+- [ ] iOS / macOS

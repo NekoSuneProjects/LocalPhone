@@ -13,10 +13,13 @@ COPY server/package.json server/
 COPY server/src server/src
 COPY server/web server/web
 WORKDIR /opt/localphone/server
-RUN mkdir -p /data/media && chown -R node:node /data
+# greetings + hold music are shared with the FreeSWITCH container (same paths there)
+RUN mkdir -p /data/media /srv/localphone/greetings /srv/localphone/moh && chown -R node:node /data /srv/localphone
 ENV LOCALPHONE_PORT=8787 \
     LOCALPHONE_DB=/data/localphone.db \
-    LOCALPHONE_MEDIA_DIR=/data/media
+    LOCALPHONE_MEDIA_DIR=/data/media \
+    LOCALPHONE_GREETING_DIR=/srv/localphone/greetings \
+    LOCALPHONE_MOH_DIR=/srv/localphone/moh
 VOLUME ["/data"]
 EXPOSE 8787
 USER node

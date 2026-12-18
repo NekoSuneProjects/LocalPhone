@@ -5,59 +5,76 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LocalPhone Web</title>
 <style>
-  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --dim:#94a3b8; --acc:#14b8a6; --err:#f87171; }
+  :root { color-scheme: dark; --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --dim:#94a3b8; --acc:#14b8a6; --err:#f87171; }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  :focus-visible { outline:3px solid #5eead4; outline-offset:2px; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex; flex-direction:column; }
   header { display:flex; align-items:center; gap:1rem; padding:.6rem 1rem; background:var(--card); border-bottom:1px solid var(--line); }
-  header b { font-size:1.1rem } header span { color:var(--dim) } header button { margin-left:auto }
-  main { flex:1; display:grid; grid-template-columns: 280px 1fr; min-height:0; }
+  header h1 { font-size:1.1rem; margin:0 } header span { color:var(--dim) } header button { margin-left:auto }
+  main { flex:1; display:grid; grid-template-columns: 280px minmax(0,1fr); min-height:0; }
   aside { border-right:1px solid var(--line); overflow:auto; }
-  .thread { padding:.7rem 1rem; border-bottom:1px solid var(--line); cursor:pointer; }
+  #threads { list-style:none; margin:0; padding:0; }
+  .thread { display:block; width:100%; text-align:left; background:transparent; color:inherit; font-weight:400; border-radius:0; border:0; padding:.7rem 1rem; border-bottom:1px solid var(--line); cursor:pointer; }
   .thread:hover, .thread.on { background:var(--card); }
   .thread small { display:block; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  section { display:flex; flex-direction:column; min-height:0; }
+  section { display:flex; flex-direction:column; min-height:0; min-width:0; }
   #msgs { flex:1; overflow:auto; padding:1rem; display:flex; flex-direction:column-reverse; gap:.4rem; }
   .m { max-width:70%; padding:.5rem .8rem; border-radius:14px; background:var(--card); white-space:pre-wrap; word-wrap:break-word; }
   .m.out { align-self:flex-end; background:#115e59; }
   .m img { max-width:240px; border-radius:8px; display:block; }
   form.send { display:flex; gap:.5rem; padding:.6rem; border-top:1px solid var(--line); }
-  input, button { font:inherit; padding:.55rem .8rem; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:inherit; }
+  .cards { display:flex; gap:.5rem; overflow-x:auto; } .cards > div { flex:0 0 220px; }
+  .rc { border:1px solid #64748b; border-radius:10px; padding:.5rem; margin-top:.4rem; }
+  a { color:#5eead4; }
+  input, select, button { font:inherit; padding:.55rem .8rem; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:inherit; }
   button { background:var(--acc); color:#04211e; border:0; font-weight:600; cursor:pointer; }
   button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
-  input { flex:1; }
+  input { flex:1; min-width:0; }
+  #login h1 { font-size:1.5rem; margin:0; }
+  #login input { flex:none; }
   #login { max-width:340px; margin:10vh auto; background:var(--card); padding:2rem; border-radius:12px; display:flex; flex-direction:column; gap:.6rem; }
   .err { color:var(--err); min-height:1.2em } .note { color:var(--dim); font-size:.85rem }
   .bar { display:flex; gap:.5rem; padding:.6rem; border-bottom:1px solid var(--line); }
   dialog { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:12px; max-width:420px; }
-  @media (max-width: 700px) { main { grid-template-columns: 1fr; } aside { max-height:35vh; border-right:0; border-bottom:1px solid var(--line); } }
+  @media (max-width: 700px) { main { grid-template-columns: minmax(0,1fr); } header { flex-wrap:wrap; } aside { max-height:35vh; border-right:0; border-bottom:1px solid var(--line); } }
 </style>
 </head>
 <body>
-<div id="login" hidden>
-  <h2>📞 LocalPhone</h2>
-  <input id="u" placeholder="Username" autocomplete="username">
-  <input id="p" placeholder="Password" type="password" autocomplete="current-password">
-  <div class="err" id="lerr"></div>
+<form id="login" hidden>
+  <h1>📞 LocalPhone</h1>
+  <label for="u">Username</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="none" required>
+  <label for="p">Password</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <div id="regOnly" hidden>
+    <p class="note">At least 8 characters.</p>
+    <label for="country">Your number</label>
+    <select id="country"></select>
+  </div>
+  <div class="err" id="lerr" role="alert"></div>
   <button id="lbtn">Log in</button>
+  <button type="button" class="ghost" id="regToggle">Create a new account</button>
   <p class="note">Not a real phone service. LocalPhone cannot call emergency services: use a real phone.</p>
-</div>
+</form>
 
 <div id="app" hidden style="display:contents">
-  <header><b>📞 LocalPhone</b><span id="me"></span><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></header>
+  <header><h1>📞 LocalPhone</h1><span id="me"></span><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></header>
   <main>
-    <aside>
-      <div class="bar"><input id="newTo" placeholder="New: number or 611"><button id="newBtn">+</button></div>
-      <div id="threads"></div>
+    <aside aria-label="Conversations">
+      <div class="bar"><label class="sr" for="newTo">Number to text</label><input id="newTo" placeholder="New: number or 611" inputmode="tel"><button id="newBtn" aria-label="New conversation">+</button></div>
+      <ul id="threads"></ul>
     </aside>
     <section>
-      <div class="bar"><b id="peer" style="flex:1">Select a conversation</b><button class="ghost" id="callBtn" disabled>📞 Call</button></div>
-      <div id="msgs"></div>
-      <form class="send" id="send"><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
+      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="callBtn" disabled>📞 Call</button></div>
+      <div id="msgs" role="log" aria-labelledby="peer" tabindex="0"></div>
+      <form class="send" id="send"><label class="sr" for="text">Text message</label><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
     </section>
   </main>
 </div>
 
-<dialog id="dlg"><p id="dlgText"></p><form method="dialog"><button>OK</button></form></dialog>
+<dialog id="dlg" aria-labelledby="dlgText"><p id="dlgText"></p><form method="dialog"><button autofocus>OK</button></form></dialog>
 
 <script src="/app.js"></script>
 </body>

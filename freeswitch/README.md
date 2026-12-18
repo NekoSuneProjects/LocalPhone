@@ -30,6 +30,12 @@ Then:
 3. Dial `202-555-0101`, the echo test. You should hear yourself.
 4. Dial `911`. You should hear the warning and the call must hang up.
 
+## Hold music and voicemail greetings
+- Copy `sounds/music/` to `/usr/share/freeswitch/sounds/music/localphone/` and use the `moh` block from `autoload_configs/local_stream.lp.xml`.
+- To upload hold music in the app, set the server's `LOCALPHONE_MOH_DIR` to that `8000` folder.
+- For custom voicemail greetings, set `LOCALPHONE_GREETING_DIR` to a folder the server can write and FreeSWITCH can read, under the same path.
+- Docker does all of this for you.
+
 ## Discord voice calls
 1. Add the `lp-bot` list from `autoload_configs/acl.conf.lp-bot.xml` to `acl.conf.xml`, then run `fs_cli -x reloadacl`.
 2. Server `.env`: set `LOCALPHONE_BOT_SIP=<bot-ip>:5070` and `LOCALPHONE_BOT_IPS=<bot-ip>`.

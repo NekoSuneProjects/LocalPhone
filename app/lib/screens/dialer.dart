@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:sip_ua/sip_ua.dart' show CallStateEnum;
+import 'package:flutter/services.dart';
 import '../api.dart';
 import '../sip.dart';
 import '../sounds.dart';
 import 'emergency.dart';
-import 'incoming_call.dart';
 
 class DialerScreen extends StatefulWidget {
   final Api api;
@@ -17,7 +16,6 @@ class DialerScreen extends StatefulWidget {
 class _DialerScreenState extends State<DialerScreen> {
   String _number = '';
   bool _busy = false;
-  bool _muted = false;
 
   static const _keys = [
     ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
@@ -27,7 +25,6 @@ class _DialerScreenState extends State<DialerScreen> {
   ];
 
   void _press(String k) {
-    if (widget.sip.current != null) widget.sip.dtmf(k);
     Sounds.dtmf(k);
     setState(() => _number += k);
   }
@@ -35,8 +32,7 @@ class _DialerScreenState extends State<DialerScreen> {
   /// Long-press 1 = voicemail, 2-9 = speed dial contacts.
   Future<void> _speedDial(String k) async {
     if (k == '1') { _number = '*86'; return _call(); }
-    final contacts = await widget.api.contacts();
-    final c = contacts.where((c) => c['speedDial']?.toString() == k).firstOrNull;
+    final c = widget.api.contactList.where((c) => c['speedDial']?.toString() == k).firstOrNull;
     if (c == null) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('No speed dial on $k. Set one in Contacts.')));
       return;
@@ -68,11 +64,9 @@ class _DialerScreenState extends State<DialerScreen> {
         return;
       }
       // Internal numbers: dial the normalized number. Short codes (*86, 611...): let FreeSWITCH resolve them.
-      await widget.sip.call(r.kind == 'internal' ? r.e164!.replaceFirst('+', '') : _number.replaceAll(RegExp(r'[^\d*#+]'), ''), video: video);
-      if (mounted) {
-        Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true,
-            builder: (_) => CallScreen(sip: widget.sip, title: r.name ?? r.display ?? _number, incoming: false)));
-      }
+      // HomeScreen opens the call screen.
+      await widget.sip.call(r.kind == 'internal' ? r.e164!.replaceFirst('+', '') : _number.replaceAll(RegExp(r'[^\d*#+]'), ''), video: video,
+          title: (r.e164 == null ? null : widget.api.contactFor(r.e164!)?['name'] as String?) ?? r.name ?? r.display ?? _number);
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
@@ -82,30 +76,38 @@ class _DialerScreenState extends State<DialerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.sip,
-      builder: (context, _) {
-        final inCall = widget.sip.current != null;
-        final state = widget.sip.callState;
-        return Center(
+    // Type or paste a number on a real keyboard too.
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (_, e) {
+        if (e is KeyUpEvent) return KeyEventResult.ignored;
+        if (e.logicalKey == LogicalKeyboardKey.backspace && _number.isNotEmpty) {
+          setState(() => _number = _number.substring(0, _number.length - 1));
+          return KeyEventResult.handled;
+        }
+        final ch = e.character ?? '';
+        if (ch == '+') {
+          setState(() => _number += '+');
+          return KeyEventResult.handled;
+        }
+        if (RegExp(r'^[0-9*#]$').hasMatch(ch)) {
+          _press(ch);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Center(
+        child: SingleChildScrollView(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 360),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              if (inCall)
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Text(switch (state) {
-                    CallStateEnum.CALL_INITIATION || CallStateEnum.CONNECTING || CallStateEnum.PROGRESS => 'Ringing…',
-                    CallStateEnum.ACCEPTED || CallStateEnum.CONFIRMED => 'In call',
-                    CallStateEnum.HOLD => 'On hold',
-                    _ => '',
-                  }, style: Theme.of(context).textTheme.titleMedium),
-                ),
-              Text(_number.isEmpty ? ' ' : _number, style: Theme.of(context).textTheme.headlineMedium),
+              Semantics(liveRegion: true, label: _number.isEmpty ? 'No number entered' : 'Number ${_number.split('').join(' ')}', excludeSemantics: true,
+                  child: Text(_number.isEmpty ? ' ' : _number, style: Theme.of(context).textTheme.headlineMedium)),
               const SizedBox(height: 16),
               GridView.count(
                 crossAxisCount: 3,
                 shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
                 padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -116,39 +118,35 @@ class _DialerScreenState extends State<DialerScreen> {
                       onPressed: () => _press(k[0]),
                       onLongPress: k[0] == '0' ? () => setState(() => _number += '+') : (RegExp(r'^[1-9]$').hasMatch(k[0]) ? () => _speedDial(k[0]) : null),
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        Text(k[0], style: const TextStyle(fontSize: 26)),
-                        if (k[1].isNotEmpty) Text(k[1], style: const TextStyle(fontSize: 10)),
+                        Text(k[0], semanticsLabel: k[0] == '*' ? 'star' : k[0] == '#' ? 'pound' : k[0], style: const TextStyle(fontSize: 26)),
+                        if (k[1].isNotEmpty) ExcludeSemantics(child: Text(k[1], style: const TextStyle(fontSize: 10))),
                       ]),
                     ),
                 ],
               ),
               const SizedBox(height: 16),
               Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                if (inCall)
-                  IconButton.filledTonal(
-                    icon: Icon(_muted ? Icons.mic_off : Icons.mic),
-                    onPressed: () { setState(() => _muted = !_muted); widget.sip.toggleMute(_muted); },
-                  )
-                else
-                  const SizedBox(width: 48),
+                IconButton(tooltip: 'Video call', icon: const Icon(Icons.videocam_outlined), onPressed: _busy || _number.isEmpty ? null : () => _call(video: true)),
                 FloatingActionButton.large(
-                  backgroundColor: inCall ? Colors.red : Colors.green,
-                  onPressed: _busy ? null : (inCall ? widget.sip.hangup : _call),
-                  child: Icon(inCall ? Icons.call_end : Icons.call, color: Colors.white),
+                  heroTag: 'dial',
+                  tooltip: 'Call',
+                  backgroundColor: Colors.green.shade700,
+                  onPressed: _busy ? null : _call,
+                  child: const Icon(Icons.call, color: Colors.white),
                 ),
                 IconButton(
+                  tooltip: 'Delete digit (hold to clear)',
                   icon: const Icon(Icons.backspace_outlined),
                   onPressed: _number.isEmpty ? null : () => setState(() => _number = _number.substring(0, _number.length - 1)),
                   onLongPress: () => setState(() => _number = ''),
                 ),
               ]),
               const SizedBox(height: 8),
-              if (!inCall) TextButton.icon(onPressed: _busy ? null : () => _call(video: true), icon: const Icon(Icons.videocam), label: const Text('Video call')),
-              Text('Support: 611 / 0  •  Echo test: 555-0101  •  Conference: *3 + room', style: Theme.of(context).textTheme.bodySmall),
+              Text('Support: 611 / 0  •  Voicemail: hold 1  •  Conference: *3 + room', textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
             ]),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

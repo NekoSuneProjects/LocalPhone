@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
 import 'api.dart';
 import 'sip.dart';
+import 'tray.dart';
 import 'screens/login.dart';
 import 'screens/home.dart';
 
@@ -12,6 +14,7 @@ const notRealPhone = 'LocalPhone is NOT a real phone service.\n\n'
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (DesktopTray.supported) await windowManager.ensureInitialized();
   final api = await Api.load();
   runApp(LocalPhoneApp(api: api, sip: SipService()));
 }
@@ -58,6 +61,7 @@ class _LocalPhoneAppState extends State<LocalPhoneApp> {
     return MaterialApp(
       navigatorKey: _nav,
       title: 'LocalPhone',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
       darkTheme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true, brightness: Brightness.dark),
       home: _loggedIn

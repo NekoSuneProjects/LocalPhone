@@ -1,6 +1,8 @@
 ; Inno Setup script for the Windows installer (run by tools\build-app.ps1)
 #define AppName "LocalPhone"
-#define AppVersion "0.1.0"
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
 #define Src "..\app\build\windows\x64\runner\Release"
 
 [Setup]
@@ -27,6 +29,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\localphone.exe"; Tasks: deskt
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "autostart"; Description: "Start LocalPhone with Windows, so calls can ring"; Flags: unchecked
+
+[Registry]
+; Start with Windows so calls ring (optional task)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "LocalPhone"; ValueData: """{app}\localphone.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\localphone.exe"; Description: "Start LocalPhone"; Flags: nowait postinstall skipifsilent
