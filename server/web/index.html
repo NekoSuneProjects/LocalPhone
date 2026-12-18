@@ -74,7 +74,7 @@
 </form>
 
 <div id="app" hidden style="display:contents">
-  <header><h1>📞 LocalPhone</h1><span id="me"></span><span id="phState" role="status"></span><nav aria-label="Main"><button class="ghost" id="phBtn">📞 Phone</button><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></nav></header>
+  <header><h1>📞 LocalPhone</h1><span id="me"></span><span id="phState" role="status"></span><nav aria-label="Main"><button class="ghost" id="phBtn">📞 Phone</button><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="burnBtn">🔥 New number</button><button class="ghost" id="out">Log out</button></nav></header>
   <div id="ring" role="alert"></div>
   <main>
     <aside aria-label="Conversations">
@@ -82,7 +82,7 @@
       <ul id="threads"></ul>
     </aside>
     <section>
-      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button><button class="ghost" id="vcallBtn" disabled>🎥 Video call</button></div>
+      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="flagBtn" hidden>🚩 Warn</button><button class="ghost" id="bizBtn" hidden>✔ Verify business</button><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button><button class="ghost" id="vcallBtn" disabled>🎥 Video call</button></div>
       <div id="msgs" role="log" aria-labelledby="peer" tabindex="0"></div>
       <form class="send" id="send"><label class="sr" for="text">Text message</label><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
     </section>

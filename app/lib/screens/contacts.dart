@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../api.dart';
+import 'trust.dart';
 import '../sip.dart';
 import '../sounds.dart';
 import 'messages.dart';
@@ -123,6 +124,7 @@ class ContactsScreenState extends State<ContactsScreen> {
                   title: Row(children: [
                     Flexible(child: Text(c['name'])),
                     if (c['verified'] == true) const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.verified, size: 18, color: Colors.blue, semanticLabel: 'Verified')),
+                    if (c['warning'] != null || c['business'] != null) Padding(padding: const EdgeInsets.only(left: 4), child: TrustIcon(warning: c['warning'], verified: c['business'] != null)),
                     if (c['favorite'] == true && c['verified'] != true) const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.star, size: 16, semanticLabel: 'Favorite')),
                   ]),
                   subtitle: Text('${c['flag'] ?? ''} ${widget.api.pretty(c['e164'])}${c['speedDial'] != null ? '  •  speed dial ${c['speedDial']}' : ''}'),

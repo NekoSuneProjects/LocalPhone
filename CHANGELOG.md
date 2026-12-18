@@ -41,6 +41,12 @@ The first release of LocalPhone: your own private phone network, with apps for W
 - Holding 1 for voicemail was shown as a call to support
 - UK accounts could not call other numbers, and US accounts could not call UK numbers ("not in the LocalPhone network")
 - Calls start ringing faster
+- One number per account. Burn it to get a new one, once every 30 days; a burned number is never used again
+- Staff can flag a number as scam or abuse: everyone sees a warning on calls and texts
+- Verified names for businesses
+- Android: calls pop up with the caller's name while the app is closed (Stay connected is now on from the start)
+- Phones stop ringing as soon as the call goes to voicemail
+- "Ring my other phones" works (DESTINATION_OUT_OF_ORDER)
 - Callers are told when the other person is already in another call
 - Keypad choices on the Support line work while the voice is still talking
 - `*86` and other service numbers did not work for UK accounts

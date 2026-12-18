@@ -191,6 +191,11 @@ export function openDb(path: string): Db {
     'ALTER TABLE sip_accounts ADD COLUMN salt TEXT', 'ALTER TABLE users ADD COLUMN tokens_valid_after INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE users ADD COLUMN extension TEXT', 'ALTER TABLE call_logs ADD COLUMN duration_s INTEGER',
     'ALTER TABLE messages ADD COLUMN auto INTEGER', 'ALTER TABLE messages ADD COLUMN rich TEXT',
+    'ALTER TABLE numbers ADD COLUMN burned INTEGER NOT NULL DEFAULT 0', // given up for good: nobody gets it again
+    'ALTER TABLE numbers ADD COLUMN warning TEXT', // staff flagged it: scam | abuse
+    'ALTER TABLE numbers ADD COLUMN warning_note TEXT',
+    'ALTER TABLE users ADD COLUMN verified_name TEXT', // a business whose name was checked by an admin
+    'ALTER TABLE users ADD COLUMN burned_at INTEGER',
   ]) {
     try { db.exec(sql); } catch { /* already there */ }
   }
@@ -203,13 +208,13 @@ export function openDb(path: string): Db {
   return db;
 }
 
-/** Taken = owned, system, or released less than 30 days ago. */
+/** Taken = owned, system, burned, or released less than 30 days ago. */
 export function isTaken(db: Db, e164: string, now = Date.now()): boolean {
-  const row = db.prepare('SELECT user_id, kind, released_at FROM numbers WHERE e164 = ?').get(e164) as
-    | { user_id: number | null; kind: string; released_at: number | null }
+  const row = db.prepare('SELECT user_id, kind, released_at, burned FROM numbers WHERE e164 = ?').get(e164) as
+    | { user_id: number | null; kind: string; released_at: number | null; burned: number }
     | undefined;
   if (!row) return false;
-  if (row.user_id !== null || row.kind !== 'user') return true;
+  if (row.burned || row.user_id !== null || row.kind !== 'user') return true;
   return row.released_at !== null && now - row.released_at < RELEASE_COOLDOWN_MS;
 }
 
@@ -243,8 +248,9 @@ function cutAccess(db: Db, e164: string) {
   db.prepare('DELETE FROM scheduled_messages WHERE from_e164 = ? AND sent_at IS NULL').run(e164);
 }
 
-/** Take a number away from its owner and start the 30 day cooldown. */
-export function releaseNumber(db: Db, e164: string, now = Date.now()) {
+/** Take a number away from its owner and start the 30 day cooldown. `burn` = nobody ever gets it again. */
+export function releaseNumber(db: Db, e164: string, now = Date.now(), burn = false) {
+  if (burn) db.prepare('UPDATE numbers SET burned = 1 WHERE e164 = ?').run(e164);
   db.prepare("UPDATE numbers SET user_id = NULL, is_primary = 0, kind = 'user', label = NULL, released_at = ? WHERE e164 = ?").run(now, e164);
   cutAccess(db, e164);
 }
@@ -253,8 +259,8 @@ export function releaseNumber(db: Db, e164: string, now = Date.now()) {
 export function claimNumber(db: Db, e164: string, userId: number, primary: boolean, now = Date.now()): boolean {
   const reuse = db
     .prepare(
-      `UPDATE numbers SET user_id = ?, is_primary = ?, released_at = NULL, created_at = ?
-       WHERE e164 = ? AND user_id IS NULL AND kind = 'user' AND (released_at IS NULL OR released_at < ?)`,
+      `UPDATE numbers SET user_id = ?, is_primary = ?, released_at = NULL, created_at = ?, warning = NULL, warning_note = NULL
+       WHERE e164 = ? AND user_id IS NULL AND kind = 'user' AND burned = 0 AND (released_at IS NULL OR released_at < ?)`,
     )
     .run(userId, primary ? 1 : 0, now, e164, now - RELEASE_COOLDOWN_MS);
   if (reuse.changes === 1) { purgeNumber(db, e164); return true; }

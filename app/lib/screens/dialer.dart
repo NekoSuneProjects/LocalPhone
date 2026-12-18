@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
+import 'trust.dart';
 import '../sip.dart';
 import '../sounds.dart';
 import 'emergency.dart';
@@ -73,6 +74,7 @@ class _DialerScreenState extends State<DialerScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.message ?? 'Number not in the LocalPhone network.')));
         return;
       }
+      if (!await confirmWarned(context, r)) return;
       if (!await widget.sip.ready()) {
         // No SIP login on this device: ask the server to ring our other devices and connect (click-to-call).
         final res = await widget.api.clickToCall(r.kind == 'internal' ? r.e164! : _number);

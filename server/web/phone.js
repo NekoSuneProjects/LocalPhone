@@ -194,6 +194,8 @@ const Phone = (() => {
     const known = /^\d{7,}$/.test(number) ? names.get('+' + number) : null;
     call = { session, number, incoming: true, sending: 'off', remoteVideo: null, title: known || session.remote_identity?.display_name || (number ? pretty('+' + number) : 'Unknown'),
       video: request.getHeader('X-LP-Video') === '1' };
+    const c = call;
+    if (/^\d{7,}$/.test(number)) api('POST', '/api/dial/check', { input: '+' + number }).then((r) => { c.warning = r.warning; c.verified = r.verified && r.name; draw(); }).catch(() => {});
     watch(call);
     ring('in');
     draw();
@@ -295,7 +297,7 @@ const Phone = (() => {
     box('call').hidden = !c && !box('cNote').textContent;
     box('cMain').hidden = !c;
     if (!c) { box('cKeys').hidden = true; return; }
-    box('cName').textContent = c.title;
+    box('cName').textContent = c.warning ? `⚠️ ${c.warning.toUpperCase()} WARNING: ${c.title}` : c.verified ? `✔ ${c.verified} (verified business)` : c.title;
     box('cState').textContent = on ? (c.held ? 'On hold' : 'In a call') : c.answering ? 'Connecting…' : rings ? (c.video ? 'Incoming video call' : 'Incoming call') : c.ringing ? 'Ringing…' : 'Calling…';
     box('cTime').textContent = on ? clock(Date.now() - c.at) : '';
     box('cAnswer').hidden = !rings || c.answering;

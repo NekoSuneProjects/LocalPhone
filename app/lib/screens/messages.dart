@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
+import 'trust.dart';
 import '../sip.dart';
 import 'card_composer.dart';
 import 'contacts.dart' show editContact;
@@ -232,6 +233,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     super.initState();
     _load();
     _poll = Timer.periodic(const Duration(seconds: 10), (_) => _load());
+    _lookUp();
     _sub = widget.api.live.stream.listen((ev) {
       final d = (ev['data'] as Map?)?.cast<String, dynamic>() ?? const {};
       if (ev['type'] == 'typing' && (d['from'] == widget.other || (widget.groupId != null && d['group'] == widget.groupId))) {
@@ -245,6 +247,25 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _soon ??= Timer(const Duration(milliseconds: 100), () { _soon = null; _load(); }); // several events at once = one reload
       }
     });
+  }
+
+  /// Is this a checked business, or a number staff warned about?
+  DialResult? _who;
+  Future<void> _lookUp() async {
+    if (widget.other == null) return;
+    try {
+      final r = await widget.api.dialCheck(widget.other!);
+      if (mounted) setState(() => _who = r);
+    } catch (_) {/* only extra information */}
+  }
+
+  Future<void> _flag(String warning) async {
+    try {
+      await widget.api.flagNumber(widget.other!, warning.isEmpty ? null : warning);
+      await _lookUp();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
   }
 
   @override
@@ -337,6 +358,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (!mounted) return;
       if (r.kind == 'emergency') return showEmergencyDialog(context, number, r.message ?? '');
       if (!r.canCall || r.e164 == null) throw ApiException(0, r.message ?? 'Not a LocalPhone number', const {});
+      if (!await confirmWarned(context, r)) return;
       if (await widget.sip.ready()) {
         if (r.inCall && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${r.name ?? r.display} ${DialResult.inCallText}')));
         await widget.sip.call(r.e164!.substring(1), title: widget.api.contactFor(r.e164!)?['name'] ?? r.name ?? r.display);
@@ -432,7 +454,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final contact = widget.other == null ? null : widget.api.contactFor(widget.other!);
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(contact?['name'] as String? ?? widget.title ?? widget.other ?? 'Messages'), actions: [
+      appBar: AppBar(title: Row(mainAxisSize: MainAxisSize.min, children: [
+        Flexible(child: Text(contact?['name'] as String? ?? widget.title ?? widget.other ?? 'Messages', overflow: TextOverflow.ellipsis)),
+        const SizedBox(width: 6),
+        TrustIcon(warning: _who?.warning, verified: _who?.verified ?? false),
+      ]), actions: [
+        if (_who?.kind == 'internal' && widget.api.me?.isStaff == true)
+          PopupMenuButton<String>(
+            tooltip: 'Staff: warn about this number', icon: const Icon(Icons.flag_outlined), onSelected: _flag,
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'scam', child: Text('Flag as scam')), const PopupMenuItem(value: 'abuse', child: Text('Flag as abuse')),
+              if (_who?.warning != null) const PopupMenuItem(value: '', child: Text('Remove warning')),
+            ],
+          ),
         if (widget.other != null && contact?['verified'] != true)
           IconButton(
             tooltip: contact == null ? 'Save contact' : 'Edit contact',
@@ -444,6 +478,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ? const PreferredSize(preferredSize: Size.fromHeight(16), child: Text('typing…', style: TextStyle(fontStyle: FontStyle.italic)))
           : null),
       body: Column(children: [
+        if (_who?.warning != null)
+          MaterialBanner(leading: const Icon(Icons.warning_amber), content: Text(warningText(_who!.warning!)), backgroundColor: scheme.errorContainer, actions: const [SizedBox.shrink()]),
         Expanded(
           child: ListView.builder(
             reverse: true,

@@ -99,6 +99,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Swap the number for a new one ("burn" it).
+  Future<void> _burn(LpNumber n) async {
+    final after = widget.api.me?.newNumberAfter ?? 0, days = ((after - DateTime.now().millisecondsSinceEpoch) / 86400000).ceil();
+    if (days > 0) return _snack('You can get another new number in $days day${days == 1 ? '' : 's'}.');
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
+      title: Text('Burn ${n.display}?'),
+      content: const Text('You get a new number right away. The old number stops working for good: you can never use it again, and its texts, calls, groups and voicemail are gone for you. '
+          'Your contacts stay. People need your new number to reach you.\n\nYou can do this once every 30 days.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Burn and get a new one')),
+      ]));
+    if (ok != true) return;
+    try {
+      final fresh = await widget.api.burnNumber();
+      await widget.api.refreshMe();
+      if (mounted) setState(() {});
+      _snack('Your new number: $fresh');
+      await SipService.saveCredentials(await widget.api.sipCredentials());
+      await widget.sip.connect(widget.api.me?.displayName ?? 'LocalPhone');
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
   Future<(String, String)?> _askPassword(String title, String text, {bool newPassword = false, String action = 'Save'}) {
     final a = TextEditingController(), b = TextEditingController();
     return showDialog<(String, String)>(context: context, builder: (c) => AlertDialog(
@@ -147,7 +172,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _release(LpNumber n) async {
     final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
-      title: Text('Give up ${n.display}?'), content: const Text('Someone else can get this number after 30 days.'),
+      title: Text('Give up ${n.display}?'), content: const Text('It stops working for good. Nobody can get this number again, and you cannot add another one.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
         FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Give up')),
@@ -170,8 +195,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ListTile(leading: const Icon(Icons.person), title: Text(me.displayName), subtitle: Text('@${me.username}')),
         for (final n in me.numbers)
           ListTile(leading: Icon(n.primary ? Icons.star : Icons.phone), title: Text(widget.api.pretty(n.e164)), subtitle: Text(n.primary ? 'Primary number' : 'Extra number'),
-              trailing: n.primary ? null : IconButton(tooltip: 'Give up ${n.display}', icon: const Icon(Icons.delete_outline), onPressed: () => _release(n))),
-        ListTile(leading: const Icon(Icons.add), title: const Text('Add another number'), onTap: _addNumber),
+              trailing: n.primary || me.numbers.length == 1 ? TextButton.icon(icon: const Icon(Icons.local_fire_department), label: const Text('New number'), onPressed: () => _burn(n)) : IconButton(tooltip: 'Give up ${n.display}', icon: const Icon(Icons.delete_outline), onPressed: () => _release(n))),
+        if (me.numbers.isEmpty) ListTile(leading: const Icon(Icons.add), title: const Text('Get a number'), onTap: _addNumber),
       ],
       const Divider(),
       ListTile(
