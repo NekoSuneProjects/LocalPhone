@@ -14,14 +14,14 @@ async function open(name, token) {
   chromes.push(spawn('google-chrome', ['--headless=new', '--no-sandbox', '--remote-debugging-port=' + cport, '--user-data-dir=' + join(dir, name), '--no-first-run', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' }));
   let p; for (let i = 0; i < 60 && !p; i++) { await sleep(300); p = await fetch(`http://127.0.0.1:${cport}/json`).then((r) => r.json()).then((l) => l.find((x) => x.type === 'page')).catch(() => null); }
   const ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; });
-  let id = 0; const wait = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) wait.get(m.id)(m.result); if (m.method === 'Runtime.exceptionThrown') console.log('SCRIPT ERROR', name, m.params.exceptionDetails.exception?.description); };
+  let id = 0; const logs = []; const wait = new Map();
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) wait.get(m.id)(m.result); if (m.method === 'Log.entryAdded') logs.push(m.params.entry.text + ' ' + (m.params.entry.url || '')); if (m.method === 'Network.webSocketFrameSent' || m.method === 'Network.webSocketFrameReceived') logs.push(m.method.slice(21) + ' ' + m.params.response.payloadData.slice(0, 500)); if ((m.method || '').startsWith?.('Network.webSocket') && m.params.errorMessage) logs.push(m.params.errorMessage); if (m.method === 'Runtime.exceptionThrown') console.log('SCRIPT ERROR', name, m.params.exceptionDetails.exception?.description); };
   const cdp = (method, params = {}) => new Promise((r) => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
   const js = async (x) => { const r = await cdp('Runtime.evaluate', { expression: x, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.exceptionDetails) console.log('JS', name, x, r.exceptionDetails.exception?.description); return r.result?.value; };
   const until = async (what, x, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(x)) { console.log(`ok   ${name}: ${what} (${Date.now() - t0} ms)`); return true; } await sleep(40); } ok = false; console.log('FAIL', name, what, '|', await js(`$('cState').textContent + ' / ' + $('cNote').textContent`)); return false; };
-  await cdp('Runtime.enable'); await cdp('Page.enable'); await cdp('Page.navigate', { url: base }); await sleep(1000);
+  await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('Network.enable'); await cdp('Page.enable'); await cdp('Page.navigate', { url: base }); await sleep(1000);
   await js(`localStorage.setItem('lp.token', ${JSON.stringify(token)}); location.reload(); 1`); await sleep(1500);
-  await until('ready for calls', `$('phState').textContent.includes('Ready')`);
+  if (!await until('ready for calls', `$('phState').textContent.includes('Ready')`)) { console.log('PAGE', await js(`$('phState').textContent + ' | ' + $('me').textContent + ' | ' + location.href + ' | secure ' + isSecureContext`), '| log', logs.slice(-25).join('\n')); process.exit(1); }
   return { js, until };
 }
 const chan = async (what, re, ms = 15000) => { const t0 = Date.now(); let o = ''; while (Date.now() - t0 < ms) { o = fscli('show channels'); if (re.test(o)) return console.log(`ok   server: ${what} (${Date.now() - t0} ms)`); await sleep(200); } ok = false; console.log('FAIL server', what, o); };
