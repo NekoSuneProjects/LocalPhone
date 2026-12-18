@@ -105,7 +105,7 @@ All numbers are made up: they come from ranges that are kept free for films and 
 UK users see UK numbers as `07700 900123`, `020 7946 0123` or `0121 496 0123`, and everybody else as `+44 7700 900123`. US users see `(202) 555-0123`, and everybody else `+1 (202) 555-0123`. Settings > Number format changes this.
 
 ## Tests
-`npm test` in `server/` (43 tests) and `bridge/` (5 tests), `flutter test` in `app/` (7 tests + 1 that needs a running server).
+`npm test` in `server/` (44 tests) and `bridge/` (5 tests), `flutter test` in `app/` (7 tests + 1 that needs a running server).
 
 ## Releasing the apps
 [.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).
