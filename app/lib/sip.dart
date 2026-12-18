@@ -293,14 +293,18 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
     if (pc == null) return;
     // One after another: a new tone would cut off the one before it.
     _tones = _tones.then((_) async {
-      final mic = (await pc.getSenders()).where((s) => s.track?.kind == 'audio').firstOrNull;
-      if (mic == null) return;
-      await mic.dtmfSender.insertDTMF(tone, duration: 120, interToneGap: 70);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    }).catchError((Object e) => debugPrint('Keypad tone: $e'));
+      try {
+        final mic = (await pc.getSenders()).where((s) => s.track?.kind == 'audio').firstOrNull;
+        if (mic == null) return;
+        await mic.dtmfSender.insertDTMF(tone, duration: 120, interToneGap: 70);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      } catch (e) {
+        debugPrint('Keypad tone: $e');
+      }
+    });
   }
 
-  Future<void> _tones = Future.value();
+  Future<void> _tones = Future<void>.value();
 
   void speaker(bool on) {
     _speaker = on;
