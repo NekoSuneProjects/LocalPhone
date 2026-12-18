@@ -163,7 +163,7 @@ const Phone = (() => {
     s.on('failed', over);
   }
 
-  async function dial(target, { withVideo = false, title } = {}) {
+  async function dial(target, { withVideo = false, title, inCall = false } = {}) {
     if (call) throw new Error('You are already in a call.');
     if (!ready()) return false; // the page then asks your other phones to call
     context(); // we are inside a click: allow tones
@@ -178,6 +178,7 @@ const Phone = (() => {
       watch(c);
       c.starting = false;
       draw();
+      if (inCall) note(`${c.title} is already in another call. Wait, or leave a message.`);
     } catch (e) {
       free(c.mic);
       if (call === c) call = null;

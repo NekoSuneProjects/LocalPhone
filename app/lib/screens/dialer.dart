@@ -79,6 +79,7 @@ class _DialerScreenState extends State<DialerScreen> {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message'] ?? 'Calling via your other devices…')));
         return;
       }
+      if (r.inCall && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${r.name ?? r.display} ${DialResult.inCallText}')));
       // Internal numbers: dial the normalized number. Short codes (*86, 611...): let FreeSWITCH resolve them.
       // HomeScreen opens the call screen.
       await widget.sip.call(r.kind == 'internal' ? r.e164!.replaceFirst('+', '') : _number.replaceAll(RegExp(r'[^\d*#+]'), ''), video: video,

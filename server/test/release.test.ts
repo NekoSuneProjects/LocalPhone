@@ -349,3 +349,30 @@ test('every account can call every other account, also in another country', asyn
     assert.ok(!xml.includes('application="bridge"'), `${dest} must never connect`);
   }
 });
+
+test('a caller is told when the other person is already in another call', async () => {
+  const [a, b, c] = [await reg('busy_a'), await reg('busy_b'), await reg('busy_c')];
+  const dial = (from: typeof a, to: typeof a) => fs({ section: 'dialplan', 'Caller-Destination-Number': to.num.slice(1), variable_sip_auth_username: from.num.slice(1) });
+  const check = async (from: typeof a, to: typeof a) => (await call('POST', '/api/dial/check', { input: to.num }, from.token)).data.inCall;
+  const first = await dial(a, b);
+  assert.ok(!first.includes('already in another call'));
+  const log = /lp_log_id=(\d+)/.exec(first)![1]!;
+  assert.equal(await check(c, b), false, 'only ringing');
+  app.handleFsEvent({ 'Event-Name': 'CHANNEL_BRIDGE', variable_lp_log_id: log });
+  for (const x of [a, b]) {
+    const xml = await dial(c, x);
+    assert.ok(xml.includes('already in another call') && xml.indexOf('already in another call') < xml.indexOf('application="bridge"') && xml.includes('application="voicemail"'));
+    assert.equal(await check(c, x), true);
+  }
+  await call('POST', '/api/blocks', { number: c.num }, b.token);
+  app.handleFsEvent({ 'Event-Name': 'CHANNEL_HANGUP_COMPLETE', variable_lp_log_id: log, variable_last_bridge_to: 'x', variable_billsec: '5' });
+  assert.ok(!(await dial(c, a)).includes('already in another call'));
+  assert.equal(await check(c, a), false);
+});
+
+test('support menu: keys work while the voice talks, and pressing nothing still reaches support', async () => {
+  const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': '611' });
+  assert.ok(!xml.includes('application="speak"') && /play_and_get_digits" data="[^"]*'say:You have reached/.test(xml));
+  const none = await fs({ section: 'dialplan', 'Caller-Destination-Number': 'lp-support-' });
+  assert.ok(/lp-support-(vm|staff)/.test(none), none);
+});

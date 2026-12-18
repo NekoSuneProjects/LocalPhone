@@ -222,7 +222,7 @@ const callNumber = async (to, withVideo = false) => {
     if (!r) return;
     const target = r.kind === 'internal' ? r.e164 : to.replace(/[^\d*#+]/g, '');
     const title = r.kind === 'voicemail' ? 'Voicemail' : r.kind === 'echo' ? 'Echo test' : r.kind === 'support' ? 'LocalPhone Support' : names.get(r.e164) || r.name || (r.e164.startsWith('+') ? pretty(r.e164) : r.display);
-    if (!(await Phone.dial(target, { withVideo, title }))) alertBox((await api('POST', '/api/calls/click-to-call', { to: target })).message);
+    if (!(await Phone.dial(target, { withVideo, title, inCall: r.inCall }))) alertBox((await api('POST', '/api/calls/click-to-call', { to: target })).message);
   } catch (e) { alertBox(e.message); }
 };
 $('callBtn').onclick = () => callNumber(peer);

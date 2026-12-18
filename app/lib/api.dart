@@ -44,8 +44,10 @@ class DialResult {
   final String? display;
   final String? name;
   final String? message;
-  DialResult(this.kind, this.e164, this.display, this.name, this.message);
-  factory DialResult.fromJson(Map<String, dynamic> j) => DialResult(j['kind'], j['e164'], j['display'], j['name'], j['message']);
+  final bool inCall; // they are talking to someone else right now
+  DialResult(this.kind, this.e164, this.display, this.name, this.message, [this.inCall = false]);
+  static const inCallText = 'is already in another call. Wait, or leave a message.';
+  factory DialResult.fromJson(Map<String, dynamic> j) => DialResult(j['kind'], j['e164'], j['display'], j['name'], j['message'], j['inCall'] == true);
   bool get canCall => kind == 'internal' || kind == 'support' || kind == 'echo' || kind == 'voicemail' || kind == 'conference';
 }
 

@@ -68,6 +68,8 @@ export interface DialplanDeps {
   /** Callee's DND / forwarding / ring time / recording settings (null = defaults). */
   settingsOf?: (e164: string) => CalleeSettings | null;
   isFavorite?: (callee: string, caller: string) => boolean;
+  /** Is the owner of this number in a call with someone else right now? */
+  inCall?: (callee: string, caller: string | null) => boolean;
   /** "server:<guildId>:<channelId>" if this number is a Discord server line. */
   serverLine?: (e164: string) => string | null;
   /** Called when a user's devices are about to ring (push wake-up). */
@@ -124,7 +126,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
   }
 
   // Support phone menu choices (we transfer here after "press 1, 2 or 3").
-  const ivr = /^lp-support-(\d{1,4})$/.exec(dest);
+  const ivr = /^lp-support-(\d{0,4})$/.exec(dest); // nothing chosen: connect to staff
   if (ivr) {
     const supportE164 = `+${deps.numbering.plan(country).countryCode}${deps.numbering.plan(country).supportNsn}`;
     const targets = deps.supportTargets().map((t) => `user/${sipUser(t)}@\${domain_name}`).join(',');
@@ -153,10 +155,11 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       deps.logCall(from, r.e164, 'support');
       return extension('lp-support', [
         ['answer'],
-        ['speak', 'flite|kal|You have reached LocalPhone Support. For account help, press 1. To report abuse, press 2. To leave a message, press 3. Or enter an extension.'],
-        ['play_and_get_digits', '1 4 3 6000 # silence_stream://250 silence_stream://250 lp_choice ^([123]|[4-9][0-9]{1,3})$ 2000'],
+        // The menu is spoken by the step that listens for keys. (A separate "speak" throws away every key pressed while it talks.)
+        ['play_and_get_digits', "1 4 3 6000 # 'say:You have reached LocalPhone Support. For account help, press 1. To report abuse, press 2. To leave a message, press 3. Or enter an extension.' "
+          + "'say:Sorry, that is not one of the choices.' lp_choice ^([123]|[4-9][0-9]{1,3})$ 1500"],
         ['transfer', 'lp-support-${lp_choice} XML localphone'],
-      ], { lp_choice: '1' });
+      ], { tts_engine: 'flite', tts_voice: 'kal' });
     case 'internal': {
       if (!deps.inService(r.e164)) {
         deps.logCall(from, r.e164, 'not_in_service');
@@ -210,6 +213,10 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       if (st?.forwardTo !== 'discord' || !bot) targets.push(`user/${sipUser(r.e164)}@\${domain_name}`);
       if (bot) targets.push(botLeg(r.e164, bot));
       const actions: Action[] = [];
+      const picked = !!params.get('Unique-ID') && !!deps.pickedUp?.(params.get('Unique-ID')!);
+      // Already in a call: say so. Their phone still shows the second call; if they don't take it, voicemail follows.
+      const inCall = !picked && !!deps.inCall?.(r.e164, caller);
+      if (inCall) actions.push(['pre_answer'], ['speak', 'flite|kal|The person you are calling is already in another call. Please wait, or leave a message after the tone.']);
       // App calls always carry a video line, so the app says in a header whether the caller pressed "Video call".
       if (params.get('variable_sip_h_X-LP-Video') === '1') actions.push(['export', 'nolocal:sip_h_X-LP-Video=1']);
       if (st?.record) {
@@ -220,14 +227,13 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       }
       const uuid = params.get('Unique-ID') ?? '';
       const oldLog = params.get('variable_lp_log_id');
-      const picked = !!uuid && !!deps.pickedUp?.(uuid);
       vars.lp_log_id = picked && oldLog ? oldLog : String(deps.logCall(from, r.e164, 'dialed'));
       if (!picked) deps.onRing?.(r.e164, caller, uuid);
       // Ring all at once (comma): the user's SIP devices + the Discord bot if their number is linked to Discord.
       actions.push(['bridge', targets.join(',')], ['answer'], ...toVoicemail(r.e164));
       // Phone app closed (no SIP registration) but reachable by push: keep the caller ringing while it wakes up,
       // instead of failing straight to voicemail. Answer re-routes the call (see /api/calls/pickup).
-      const wait = !bot && !picked && deps.canWake?.(r.e164)
+      const wait = !bot && !picked && !inCall && deps.canWake?.(r.e164)
         ? { field: `\${sofia_contact(*/${sipUser(r.e164)}@\${domain_name})}`, expression: '^error', actions: [['ring_ready'], ['sleep', String((st?.ringSeconds ?? 25) * 1000)]] as Action[] }
         : undefined;
       return extension('lp-internal', actions, vars, wait);

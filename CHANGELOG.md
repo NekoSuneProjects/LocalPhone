@@ -41,6 +41,8 @@ The first release of LocalPhone: your own private phone network, with apps for W
 - Holding 1 for voicemail was shown as a call to support
 - UK accounts could not call other numbers, and US accounts could not call UK numbers ("not in the LocalPhone network")
 - Calls start ringing faster
+- Callers are told when the other person is already in another call
+- Keypad choices on the Support line work while the voice is still talking
 - `*86` and other service numbers did not work for UK accounts
 - Old `01632` numbers are replaced with a new number automatically. Your texts and contacts are kept
 

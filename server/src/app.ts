@@ -238,6 +238,14 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
 
   /** Shared by the app API and the bot bridge. */
+  /** Is the owner of `callee` in a call with someone other than `caller`? (The time limit catches calls cut off by a server restart.) */
+  const inCall = (callee: string, caller: string | null) => {
+    const owner = ownerOf(callee)?.user_id;
+    if (!owner) return false;
+    return !!db.prepare(`SELECT 1 FROM call_logs c JOIN numbers n ON n.e164 IN (c.from_e164, c.to_e164)
+      WHERE n.user_id = ? AND c.result = 'answered' AND c.ended_at IS NULL AND c.answered_at > ? AND ? NOT IN (c.from_e164, c.to_e164)`).get(owner, Date.now() - 4 * 3600_000, caller ?? '');
+  };
+
   /** Has the owner of `callee` blocked `caller`? Support/system lines can never be blocked. */
   const isBlockedBy = (callee: string, caller: string) => {
     if (numbering.isSystem(caller)) return false;
@@ -548,7 +556,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         const row = db.prepare('SELECT n.e164, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ? AND n.user_id IS NOT NULL')
           .get(result.e164) as { display_name: string } | undefined;
         if (!row) return { kind: 'invalid', reason: 'not_in_service', message: 'The number you dialed is not in service.' };
-        return { ...result, name: row.display_name };
+        const blocked = !!u && userNumbers(u.id).some((n) => isBlockedBy(result.e164, n.e164));
+        return { ...result, name: row.display_name, inCall: !!u && !blocked && inCall(result.e164, null) };
       }
       if (result.kind === 'invalid') return { ...result, message: result.reason === 'extra_zero' ? 'Leave out the 0 after +44, for example +44 7700 900123.' : 'Number not in the LocalPhone network.' };
       return result;
@@ -917,6 +926,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
           return wakeable.has(o.user_id) || (push.enabled && !!db.prepare('SELECT 1 FROM push_tokens WHERE user_id = ?').get(o.user_id));
         },
         pickedUp: (uuid) => picked.delete(uuid),
+        inCall,
         onRing: (callee, caller, uuid) => {
           const o = ownerOf(callee);
           if (!o?.user_id) return;
