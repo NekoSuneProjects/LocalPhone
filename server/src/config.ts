@@ -9,6 +9,11 @@ export interface Config {
   defaultCountry: string;
   usAreaCodes: string[];
   maxNumbersPerUser: number;
+  /** AdMob rewarded ad unit (ca-app-pub-.../...), 'test' for practice ads, or empty = no ads. */
+  admobRewardedUnit?: string;
+  adCredits?: number;
+  adsPerDay?: number;
+  admobKeysUrl?: string;
   /** Shared key for trusted services (bot bridge, FreeSWITCH). Empty = bridge API disabled. */
   serviceKey: string;
   /** SIP domain/realm FreeSWITCH uses (its domain_name). */
@@ -70,6 +75,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultCountry: (env.LOCALPHONE_DEFAULT_COUNTRY ?? 'US').toUpperCase(),
     usAreaCodes: list(env.LOCALPHONE_US_AREA_CODES, '202,312,415,512,702'),
     maxNumbersPerUser: Number(env.LOCALPHONE_MAX_NUMBERS_PER_USER ?? 1),
+    admobRewardedUnit: (env.LOCALPHONE_ADMOB_REWARDED_UNIT ?? '').trim(),
+    adCredits: Number(env.LOCALPHONE_AD_CREDITS || 2),
+    adsPerDay: Number(env.LOCALPHONE_ADS_PER_DAY || 10),
     serviceKey: env.LOCALPHONE_SERVICE_KEY ?? '',
     sipDomain: env.LOCALPHONE_SIP_DOMAIN ?? 'localphone.local',
     sipWssUrl: env.LOCALPHONE_SIP_WSS_URL ?? 'wss://localhost:7443',

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
+import 'credits.dart';
 import 'pick_number.dart';
 import '../main.dart' show notRealPhone;
 import '../push.dart';
@@ -221,6 +222,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ListTile(leading: const Icon(Icons.link), title: const Text('Link Discord / Matrix / Stoat'), onTap: _linkCode),
       ListTile(leading: const Icon(Icons.tune), title: const Text('Calls & messages'), subtitle: const Text('Do Not Disturb, forwarding, ringtone, recording, auto-reply, smart home'),
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CallSettingsScreen(api: widget.api)))),
+      ListTile(leading: const Icon(Icons.toll), title: const Text('Credits'), subtitle: const Text('Your balance, and earn more by watching ads'),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CreditsScreen(api: widget.api, sip: widget.sip)))),
       if (me?.role == 'admin')
         ListTile(leading: const Icon(Icons.admin_panel_settings), title: const Text('Admin'), subtitle: const Text('People, numbers, reports, hold music'),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AdminScreen(api: widget.api)))),

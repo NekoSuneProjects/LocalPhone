@@ -243,6 +243,10 @@ class Api {
   Future<void> verifyBusiness(String number, String name) => _req('POST', '/api/admin/verify', {'number': number, 'name': name});
   Future<void> releaseNumber(String e164) => _req('POST', '/api/numbers/release', {'e164': e164});
 
+  // ---- credits ----
+  Future<Map<String, dynamic>> credits() => _req('GET', '/api/credits');
+  Future<void> testReward() => _req('POST', '/api/credits/test-reward');
+  Future<void> adminCredits(String username, int amount) => _req('POST', '/api/admin/credits', {'username': username, 'amount': amount});
   // ---- voicemail greeting ----
   Future<Map<String, dynamic>> greeting() => _req('GET', '/api/voicemail/greeting');
   Future<void> deleteGreeting() => _req('POST', '/api/voicemail/greeting/delete');

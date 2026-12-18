@@ -111,6 +111,45 @@ Always free (keep it this way):
 - [x] No prices, credit, top-ups or paid numbers anywhere; calls between countries are internal
 - [ ] Say it in the app, on the website and in the README: calls, video calls, texts and voicemail between LocalPhone users are free. (Internet or mobile data from your own provider can still cost money)
 
+## 1g. Extra numbers (paid)
+Every account has **1 free number**. People who want 2 or more pay for each extra number. Calls and texts stay free for everyone.
+
+Paying:
+- [ ] Choose how often to pay: every month, every 3 months, or every year
+- [ ] Set the prices per extra number (monthly / 3 months / yearly)
+- [ ] Set the most numbers one account can have
+- [ ] Choose how payments are taken (a payment company charges a fee per payment; check the rules on refunds and tax)
+- [ ] Remind people before a payment, and let them cancel at any time
+- [ ] When somebody stops paying: give them some days to pay, then the extra number stops. Decide if it is burned for good or kept for them for a while
+- [ ] Admins can give an extra number for free
+- [ ] Self-hosted servers can switch payments off and set their own limit (`LOCALPHONE_MAX_NUMBERS_PER_USER`)
+
+Using more than one number:
+- [ ] Choose which number to **call from** (dial pad, contacts, chats, call back), and set a default
+- [ ] Choose which number to **text from**; replies use the number the text was sent to
+- [ ] Show which of your numbers is being called, on the incoming call screen and in the call history
+- [ ] All your numbers ring on all your devices
+- [ ] Voicemail, greeting and Do Not Disturb for each number
+- [ ] Burning works for each number, with its own 30 days
+- [ ] The same on Windows, Linux, Android and the website
+
+## 1h. Credits
+Credits are earned with ads (slow) or bought (fast). Nothing costs credits yet: **all calls are still free.**
+
+- [x] Credits for each account, with a history. Admins can give or take credits
+- [x] Rewarded ads in the Android app (AdMob). Google confirms each ad to the server, so credits cannot be faked
+- [x] Set the credits per ad and the ads per day (`LOCALPHONE_AD_CREDITS`, `LOCALPHONE_ADS_PER_DAY`)
+- [ ] Create the AdMob account and switch on real ads (steps in `app/README.md`)
+- [ ] Put the app in an app store: AdMob shows only a few ads in apps that are not in one
+- [ ] Privacy policy that mentions the ads
+- [ ] Buy credits (top up). Inside a Google Play app this has to use Google Play's payment system in most cases
+- [ ] Calls inside your own area stay free: USA and Canada to USA and Canada, UK to UK
+- [ ] Calls to other countries cost credits per minute: set the prices, show the price before the call, warn when credits run low, end the call at zero
+- [ ] Voicemail, Support, the echo test and texts stay free
+- [ ] Tell people before this starts
+
+Rule from AdMob: credits must never be money. People cannot send them to each other or get them paid out.
+
 ## 1d. Block emergency numbers
 LocalPhone **cannot** reach real emergency services, so these numbers must never connect to anything (not even internal lines).
 - [x] Hard-coded blocklist (server dialplan **and** app dialer, both checked):

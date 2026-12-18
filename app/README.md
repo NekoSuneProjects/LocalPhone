@@ -72,3 +72,19 @@ The files end up in `dist/`.
 
 ## Screens
 Phone (dialer, speed dial on long-press 2-9, video call), Contacts + Recents (Support pinned with a verified badge), Messages (groups, attachments, reactions, edit/delete, reply, typing, search, scheduled, pin/mute), Voicemail (playback speed, transcript, call back), Settings (DND + quiet hours, forwarding, ring time, recording, auto-reply, ringtone/volume/keypad tones, notify platforms, directory, number format, Home Assistant webhook, API tokens).
+
+## Ads and credits (Android)
+
+People earn credits by watching an ad on **Settings > Credits**. There are no other ads in the app.
+
+**Try it first with practice ads:** put `LOCALPHONE_ADMOB_REWARDED_UNIT=test` in the server's `.env` and restart the server. These ads earn no money. Credits from them are removed when you switch to real ads.
+
+**Real ads:**
+1. Create an account at [admob.google.com](https://admob.google.com) and add an Android app. You get an **app id** like `ca-app-pub-123~456`.
+2. Add an ad unit of the type **Rewarded**. You get an **ad unit id** like `ca-app-pub-123/789`.
+3. In that ad unit, switch on **server-side verification** with this address: `https://YOUR-SERVER/api/ads/admob`
+4. Under **Privacy & messaging**, create the message for European users (also needed for the UK).
+5. On GitHub: Settings > Secrets and variables > Actions > **Variables**: add `ADMOB_APP_ID` with the app id. Build the app again.
+6. In the server's `.env`: `LOCALPHONE_ADMOB_REWARDED_UNIT=` with the ad unit id. Restart the server.
+
+**Never watch or tap your own real ads:** Google can close your account. Add your phone as a test device in AdMob, or use the practice ads.

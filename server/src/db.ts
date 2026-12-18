@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
   sent_at INTEGER,
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS credit_ledger (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL,                     -- + earned, - spent. Balance = the sum
+  reason TEXT NOT NULL,                        -- ad | test_ad | admin
+  ref TEXT UNIQUE,                             -- e.g. Google's id of the ad view: counts only once
+  note TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS credit_ledger_user ON credit_ledger(user_id, created_at);
 CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY,
   reporter_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

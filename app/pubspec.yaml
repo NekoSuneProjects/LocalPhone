@@ -1,7 +1,7 @@
 name: localphone
 description: LocalPhone - private internal phone network (Windows, Linux, Android).
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.2+3
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -29,6 +29,7 @@ dependencies:
   path_provider: ^2.1.4
   window_manager: ^0.5.2
   vibration: ^3.1.8
+  google_mobile_ads: ^9.3.0
 
 dev_dependencies:
   flutter_test:
