@@ -1,8 +1,12 @@
-// Push notifications (Android, Firebase Cloud Messaging) so calls ring and texts arrive while the app is closed.
-// Needs android/app/google-services.json from your Firebase project (see app/README.md). Without it, push is skipped.
+// Android: calls ring and texts arrive while the app is closed. Two ways, use either:
+// - "Stay connected" (Settings): fully self-hosted, the app keeps its own connection to your server open (StayService.kt).
+// - Firebase push (optional): needs android/app/google-services.json from your own Firebase project (see app/README.md).
 import 'dart:io' show Platform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -51,7 +55,34 @@ Future<void> showIncomingCallUi(Map<String, dynamic> d) async {
 }
 
 class PushService {
+  static const _android = MethodChannel('localphone/call');
   static bool _started = false;
+  static bool _firebase = false;
+
+  /// "Stay connected" is on: this phone rings without Firebase.
+  static final stay = ValueNotifier(false);
+
+  static Future<void> setStay(Api api, bool on) async {
+    if (on) await _askPermissions();
+    await _android.invokeMethod('staySet', {'on': on});
+    stay.value = on;
+    api.reconnectEvents(); // tells the server whether this phone can be woken
+  }
+
+  static bool get _inBackground => Platform.isAndroid && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+
+  /// A call is coming in over our own connection while the app is not on screen.
+  static Future<void> ring(Map<String, dynamic> data) async {
+    if (!stay.value || _firebase || !_inBackground) return;
+    await _android.invokeMethod('wake');
+    await showIncomingCallUi(data);
+  }
+
+  /// A text, voicemail or missed call arrived over our own connection while the app is not on screen.
+  static Future<void> notify(String title, String text) async {
+    if (!stay.value || _firebase || !_inBackground) return;
+    await _android.invokeMethod('notify', {'title': title, 'text': text});
+  }
   static String? _token;
   static void Function()? _onAnswer;
   static void Function()? _onDecline;
@@ -62,34 +93,46 @@ class PushService {
     _onAnswer = onAnswer;
     _onDecline = onDecline;
     if (!_started) {
+      _started = true;
+      stay.value = await _android.invokeMethod<bool>('stayOn') ?? false;
+      if (stay.value) api.reconnectEvents();
       try {
         await Firebase.initializeApp();
-      } catch (_) {
-        return; // no google-services.json -> push disabled, the live event stream still works while open
-      }
-      _started = true;
-      FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+        _firebase = true;
+      } catch (_) {} // no google-services.json: only "Stay connected" can ring a closed app
       FlutterCallkitIncoming.onEvent.listen((e) {
         if (e?.event == Event.actionCallAccept) _answered();
         if (e?.event == Event.actionCallDecline || e?.event == Event.actionCallEnded) _onDecline?.call();
       });
-      FirebaseMessaging.instance.onTokenRefresh.listen((t) {
-        _token = t;
-        if (api.token != null) api.registerPush(t, 'android').catchError((_) {});
-      });
+      if (_firebase) {
+        FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+        FirebaseMessaging.instance.onTokenRefresh.listen((t) {
+          _token = t;
+          if (api.token != null) api.registerPush(t, 'android').catchError((_) {});
+        });
+      }
       // Answer was tapped while the app was closed: that tap is what started us.
       final calls = await FlutterCallkitIncoming.activeCalls();
       if (calls is List && calls.any((c) => c is Map && (c['isAccepted'] == true || c['accepted'] == true))) _answered();
     }
-    await FirebaseMessaging.instance.requestPermission();
+    if (!_firebase) return;
+    await _askPermissions();
+    _token = await FirebaseMessaging.instance.getToken();
+    if (_token != null) await api.registerPush(_token!, 'android');
+  }
+
+  static Future<void> _askPermissions() async {
+    await FlutterCallkitIncoming.requestNotificationPermission({
+      'title': 'Notifications',
+      'rationaleMessagePermission': 'LocalPhone needs notifications to ring.',
+      'postNotificationMessageRequired': 'Allow notifications for LocalPhone in your phone settings, so calls can ring.',
+    });
     // Android 14+: ringing over the lock screen needs a settings switch. Ask once, not on every start.
     final p = await SharedPreferences.getInstance();
     if (p.getBool('fullScreenAsked') != true && await FlutterCallkitIncoming.canUseFullScreenIntent() == false) {
       await p.setBool('fullScreenAsked', true);
       await FlutterCallkitIncoming.requestFullIntentPermission();
     }
-    _token = await FirebaseMessaging.instance.getToken();
-    if (_token != null) await api.registerPush(_token!, 'android');
   }
 
   static void _answered() => _onAnswer?.call();
@@ -101,6 +144,7 @@ class PushService {
 
   /// Stop pushing this account's calls and texts to this phone.
   static Future<void> stop(Api api) async {
+    if (stay.value) await setStay(api, false).catchError((_) {});
     if (_token != null) await api.unregisterPush(_token!).catchError((_) {});
   }
 }

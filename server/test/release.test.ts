@@ -6,15 +6,17 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.ts';
+import type { Config } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
 import { isPublicHost } from '../src/integrations.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'lprel-'));
 const db = openDb(':memory:');
-const app = createApp({ port: 0, dbPath: ':memory:', secret: 's', countries: ['US'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3, serviceKey: 'svc',
+const config = { port: 0, dbPath: ':memory:', secret: 's', countries: ['US'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3, serviceKey: 'svc',
   sipDomain: 'lp.test', sipWssUrl: 'w', eslHost: '', eslPort: 0, eslPassword: '', adminUsers: ['boss'], botSip: '', botIps: [], whisperCmd: '', mediaDir: dir,
   authPerMinute: 6, usAreaCodePool: [], fcmServiceAccount: '', fcmBase: '', oauthRedirects: [], turnUrls: [], turnSecret: '',
-  trustedProxies: ['127.0.0.1'], greetingDir: join(dir, 'greet'), mohDir: join(dir, 'moh') }, db);
+  trustedProxies: ['127.0.0.1'], greetingDir: join(dir, 'greet'), mohDir: join(dir, 'moh') } as Config;
+const app = createApp(config, db);
 let base = '';
 before(() => new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => { base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`; r(); })));
 after(() => { app.server.closeAllConnections(); app.server.close(); });
@@ -198,4 +200,24 @@ test('video calls: the "video call" mark reaches the callee, and camera/screen o
   assert.deepEqual(JSON.parse(/data: (.*)/.exec(buf)![1]!).data, { from: a.num, to: b.num, video: 'screen' });
   assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'x' }, a.token)).status, 400);
   assert.equal((await call('POST', '/api/calls/media', { to: b.num, video: 'off', from: b.num }, a.token)).status, 400); // not my number
+});
+
+test('self-hosted: phones that stay connected are rung without Firebase, and STUN is our own server', async () => {
+  const a = await reg('wakea'), b = await reg('wakeb');
+  const plan = () => fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1) });
+  assert.doesNotMatch(await plan(), /ring_ready/);
+  const ctrl = new AbortController();
+  await fetch(`${base}/api/events?wake=1&token=${b.token}`, { signal: ctrl.signal });
+  assert.match(await plan(), /ring_ready/);
+  ctrl.abort();
+  let xml = await plan();
+  for (let i = 0; i < 100 && /ring_ready/.test(xml); i++) { await new Promise((r) => setTimeout(r, 10)); xml = await plan(); }
+  assert.doesNotMatch(xml, /ring_ready/);
+
+  const ice = async () => (await call('POST', '/api/sip/credentials', {}, a.token)).data.iceServers as { urls: string; username?: string }[];
+  assert.deepEqual(await ice(), []);
+  config.turnUrls = ['turn:phone.test:3478', 'turn:phone.test:3478?transport=tcp'];
+  config.turnSecret = 's';
+  assert.deepEqual((await ice()).map((s) => [s.urls, !!s.username]),
+    [['stun:phone.test:3478', false], ['turn:phone.test:3478', true], ['turn:phone.test:3478?transport=tcp', true]]);
 });

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
@@ -180,6 +181,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onTap: _deviceLogin,
       ),
       ListTile(leading: const Icon(Icons.phonelink_erase), title: const Text('Reset calling login'), subtitle: const Text('Lost a phone? Disconnect every device'), onTap: _setupCalling),
+      if (defaultTargetPlatform == TargetPlatform.android)
+        ValueListenableBuilder(valueListenable: PushService.stay, builder: (context, on, child) => SwitchListTile(
+          secondary: const Icon(Icons.notifications_active),
+          title: const Text('Stay connected'),
+          subtitle: const Text('Ring and get texts while LocalPhone is closed. Shows a permanent notification and uses a little more battery.'),
+          value: on,
+          onChanged: (v) => PushService.setStay(widget.api, v).catchError((e) => _snack('$e')),
+        )),
       ListTile(leading: const Icon(Icons.link), title: const Text('Link Discord / Matrix / Stoat'), onTap: _linkCode),
       ListTile(leading: const Icon(Icons.tune), title: const Text('Calls & messages'), subtitle: const Text('Do Not Disturb, forwarding, ringtone, recording, auto-reply, smart home'),
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CallSettingsScreen(api: widget.api)))),

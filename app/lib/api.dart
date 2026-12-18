@@ -258,16 +258,25 @@ class Api {
   Future<void> unregisterPush(String pushToken) => _req('POST', '/api/push/unregister', {'token': pushToken});
   Future<void> registerPush(String pushToken, String platform) => _req('POST', '/api/push/register', {'token': pushToken, 'platform': platform});
 
+  http.Client? _live;
+
+  /// Drop the live connection and open it again with the current settings.
+  void reconnectEvents() => _live?.close();
+
   /// Live events (new texts, voicemail, missed calls). Reconnects automatically.
-  Stream<Map<String, dynamic>> events() async* {
+  /// `canWake`: this phone can ring from this connection alone. `onAlive`: something arrived (at least a ping every 25 seconds).
+  Stream<Map<String, dynamic>> events({bool Function()? canWake, void Function()? onAlive}) async* {
     while (token != null) {
-      final client = http.Client();
+      final client = _live = http.Client();
       try {
-        final req = http.Request('GET', Uri.parse('$baseUrl/api/events?token=${Uri.encodeQueryComponent(token!)}'));
-        final res = await client.send(req);
+        final wake = canWake?.call() == true ? '&wake=1' : '';
+        final req = http.Request('GET', Uri.parse('$baseUrl/api/events?token=${Uri.encodeQueryComponent(token!)}$wake'));
+        final res = await client.send(req).timeout(const Duration(seconds: 30));
         if (res.statusCode != 200) throw Exception('events ${res.statusCode}');
         var buf = '';
-        await for (final chunk in res.stream.transform(utf8.decoder)) {
+        // No ping for a while = the connection is dead (e.g. changed from Wi-Fi to mobile data): open a new one.
+        await for (final chunk in res.stream.transform(utf8.decoder).timeout(const Duration(seconds: 70))) {
+          onAlive?.call();
           buf += chunk;
           int i;
           while ((i = buf.indexOf('\n\n')) >= 0) {

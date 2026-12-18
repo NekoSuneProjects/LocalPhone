@@ -28,7 +28,7 @@ for (const name of enabled) {
         port: Number(env.VOICE_SIP_PORT || 5070),
         publicHost: need('VOICE_PUBLIC_HOST'),
         proxyHost: env.VOICE_FREESWITCH_HOST,
-        proxyPort: Number(env.VOICE_FREESWITCH_PORT || 5060),
+        proxyPort: Number(env.VOICE_FREESWITCH_PORT || 5062),
       } : undefined,
     }));
   } else if (name === 'matrix') {

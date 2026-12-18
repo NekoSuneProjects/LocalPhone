@@ -16,12 +16,18 @@ rm -f directory/default/*.xml
 RANDOM_PW="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 sed -i -E "s#data=\"default_password=[^\"]*\"#data=\"default_password=disabled-$RANDOM_PW\"#" vars.xml
 
-# Load the modules LocalPhone needs (uncomment, or add if missing).
-for m in mod_xml_curl mod_flite mod_opus mod_local_stream mod_tone_stream mod_conference mod_voicemail mod_event_socket; do
-  sed -i -E "s#<!-- *<load module=\"$m\"/> *-->#<load module=\"$m\"/>#" autoload_configs/modules.conf.xml
-  grep -q "module=\"$m\"" autoload_configs/modules.conf.xml || \
-    sed -i "s#</modules>#  <load module=\"$m\"/>\n  </modules>#" autoload_configs/modules.conf.xml
-done
+# Never ask an outside server for our address (the stock config uses stun.freeswitch.org).
+sed -i -E 's#cmd="stun-set" data="(external_(rtp|sip)_ip)=[^"]*"#cmd="set" data="\1=$${local_ip_v4}"#' vars.xml
+
+# Load only the modules LocalPhone needs: nothing that talks to a cloud service.
+{
+  echo '<configuration name="modules.conf" description="LocalPhone modules"><modules>'
+  for m in console logfile xml_curl event_socket sofia loopback commands conference db dptools expr hash voicemail \
+           dialplan_xml spandsp opus sndfile native_file local_stream tone_stream flite say_en; do
+    echo "  <load module=\"mod_$m\"/>"
+  done
+  echo '</modules></configuration>'
+} > autoload_configs/modules.conf.xml
 
 # Hold music: LocalPhone's own generated tracks as "moh".
 cat > autoload_configs/local_stream.conf.xml <<'EOF'
@@ -39,6 +45,7 @@ EOF
 # Trusted Discord-bot ACL (localhost by default; more IPs via LOCALPHONE_BOT_IPS at start).
 sed -i 's#</network-lists>#  <list name="lp-bot" default="deny"><node type="allow" cidr="127.0.0.1/32"/></list>\n  </network-lists>#' autoload_configs/acl.conf.xml
 
-mkdir -p /var/lib/freeswitch/storage /var/lib/freeswitch/recordings
-chown -R freeswitch:freeswitch /etc/freeswitch /var/lib/freeswitch /usr/share/freeswitch/sounds/music/localphone
+DIRS="/var/lib/freeswitch /var/log/freeswitch /var/run/freeswitch /var/cache/freeswitch"
+mkdir -p $DIRS /var/lib/freeswitch/storage /var/lib/freeswitch/recordings /var/lib/freeswitch/db /etc/freeswitch/tls
+chown -R freeswitch:freeswitch /etc/freeswitch $DIRS /usr/share/freeswitch/sounds/music/localphone
 echo "LocalPhone FreeSWITCH config prepared"

@@ -647,7 +647,7 @@ class RTCSession extends EventManager implements Owner {
 
     RTCSessionDescription offer = RTCSessionDescription(processedSDP, 'offer');
     try {
-      await _connection!.setRemoteDescription(offer);
+      await _setRemoteDescription(offer);
     } catch (error) {
       request.reply(488);
       _failed(
@@ -1314,7 +1314,7 @@ class RTCSession extends EventManager implements Owner {
             RTCSessionDescription answer =
                 RTCSessionDescription(request.body, 'answer');
             try {
-              await _connection!.setRemoteDescription(answer);
+              await _setRemoteDescription(answer);
             } catch (error) {
               terminate(<String, dynamic>{
                 'cause': DartSIP_C.CausesType.BAD_MEDIA_DESCRIPTION,
@@ -2094,7 +2094,7 @@ class RTCSession extends EventManager implements Owner {
       throw Exceptions.InvalidStateError('terminated');
     }
     try {
-      await _connection!.setRemoteDescription(offer);
+      await _setRemoteDescription(offer);
     } catch (error) {
       request.reply(488);
       logger.e(
@@ -2501,7 +2501,7 @@ class RTCSession extends EventManager implements Owner {
           RTCSessionDescription(response.body, 'answer');
 
       try {
-        await _connection!.setRemoteDescription(answer);
+        await _setRemoteDescription(answer);
       } catch (error) {
         logger.e(
             'emit "peerconnection:setremotedescriptionfailed" [error:${error.toString()}]');
@@ -2562,7 +2562,7 @@ class RTCSession extends EventManager implements Owner {
       }
 
       try {
-        await _connection!.setRemoteDescription(answer);
+        await _setRemoteDescription(answer);
         // Handle Session Timers.
         _handleSessionTimersInIncomingResponse(response);
         _accepted('remote', response);
@@ -2644,7 +2644,7 @@ class RTCSession extends EventManager implements Owner {
           RTCSessionDescription(response.body, 'answer');
 
       try {
-        await _connection!.setRemoteDescription(answer);
+        await _setRemoteDescription(answer);
         eventHandlers.emit(EventSucceeded(response: response));
       } catch (error) {
         onFailed();
@@ -2800,7 +2800,7 @@ class RTCSession extends EventManager implements Owner {
           RTCSessionDescription(response.body, 'answer');
 
       try {
-        await _connection!.setRemoteDescription(answer);
+        await _setRemoteDescription(answer);
         eventHandlers.emit(EventSucceeded(response: response));
       } catch (error) {
         onFailed();
@@ -2907,7 +2907,7 @@ class RTCSession extends EventManager implements Owner {
             RTCSessionDescription(response.body, 'answer');
 
         try {
-          await _connection!.setRemoteDescription(answer);
+          await _setRemoteDescription(answer);
           eventHandlers.emit(EventSucceeded(response: response));
         } catch (error) {
           onFailed(error);
@@ -3013,6 +3013,31 @@ class RTCSession extends EventManager implements Owner {
   /**
    * Correctly set the SDP direction attributes if the call is on local hold
    */
+  /// LocalPhone patch: FreeSWITCH leaves out the `a=mid` labels of the sound and video lines. WebRTC then mixes up
+  /// their connection details and the video line never connects, so label them like our own description does.
+  Future<void> _setRemoteDescription(RTCSessionDescription desc) async {
+    final String sdp = desc.sdp ?? '';
+    if (!sdp.contains(RegExp(r'^a=mid:', multiLine: true))) {
+      String own = '';
+      try {
+        own = (await _connection!.getLocalDescription())?.sdp ?? '';
+      } catch (_) {} // the first offer of an incoming call: nothing of our own yet
+      final List<String> mids = RegExp(r'^a=mid:(\S+)', multiLine: true)
+          .allMatches(own)
+          .map((RegExpMatch m) => m.group(1)!)
+          .toList();
+      final List<String> parts = sdp.split(RegExp(r'^(?=m=)', multiLine: true));
+      for (int i = 1; i < parts.length; i++) {
+        final int end = parts[i].indexOf('\n') + 1;
+        if (end == 0) continue;
+        final String mid = i <= mids.length ? mids[i - 1] : 'r${i - 1}';
+        parts[i] = '${parts[i].substring(0, end)}a=mid:$mid\r\n${parts[i].substring(end)}';
+      }
+      desc = RTCSessionDescription(parts.join(), desc.type);
+    }
+    await _connection!.setRemoteDescription(desc);
+  }
+
   String? _mangleOffer(String? sdpInput) {
     if (!_localHold && !_remoteHold) {
       return sdpInput;

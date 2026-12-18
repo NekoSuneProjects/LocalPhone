@@ -197,14 +197,16 @@ test('voice: Discord-linked numbers also ring the bot; caller ID only trusted fr
   const gNum: string = app.data.user.numbers[0].e164;
 
   const toDiscord = await fs({ section: 'dialplan', 'Caller-Destination-Number': dNum.slice(1), variable_sip_auth_username: gNum.slice(1) });
-  assert.ok(toDiscord.xml.includes(`sofia/localphone/sip:${dNum.slice(1)}@10.0.0.5:5070`), toDiscord.xml);
+  assert.ok(toDiscord.xml.includes(`sofia/lp-bot/sip:${dNum.slice(1)}@10.0.0.5:5070`), toDiscord.xml);
   const toApp = await fs({ section: 'dialplan', 'Caller-Destination-Number': gNum.slice(1) });
   assert.ok(!toApp.xml.includes('10.0.0.5'));
 
   // Spoofed From from a normal device is ignored (caller unknown); same From from the bot IP is trusted.
   const spoof = await fs({ section: 'dialplan', 'Caller-Destination-Number': gNum.slice(1), variable_sip_from_user: dNum.slice(1), variable_sip_network_ip: '1.2.3.4' });
   assert.ok(spoof.xml.includes('effective_caller_id_number=unknown'));
-  const fromBot = await fs({ section: 'dialplan', 'Caller-Destination-Number': gNum.slice(1), variable_sip_from_user: dNum.slice(1), variable_sip_network_ip: '10.0.0.5' });
+  const viaProxy = await fs({ section: 'dialplan', 'Caller-Destination-Number': gNum.slice(1), variable_sip_from_user: dNum.slice(1), variable_sip_network_ip: '10.0.0.5', variable_sofia_profile_name: 'localphone' });
+  assert.doesNotMatch(viaProxy.xml, new RegExp(`effective_caller_id_number=${dNum.slice(1)}`)); // the bot's address is not enough: app calls come through a proxy there
+  const fromBot = await fs({ section: 'dialplan', 'Caller-Destination-Number': gNum.slice(1), variable_sip_from_user: dNum.slice(1), variable_sip_network_ip: '10.0.0.5', variable_sofia_profile_name: 'lp-bot' });
   assert.ok(fromBot.xml.includes(`effective_caller_id_number=${dNum}`));
 
   const owner = await svc('/api/bridge/number-owner', { e164: dNum });

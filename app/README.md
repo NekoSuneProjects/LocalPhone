@@ -1,6 +1,6 @@
 # LocalPhone App (Flutter: Windows / Linux / Android)
 
-> **Status:** compiles, analyzer clean, tests pass. Not tested yet: live calls, push and video (they need a running server, see [TODO.md](../TODO.md) section 7).
+> **Status:** compiles, analyzer clean, tests pass. Calls and screen share were tested on Windows through a real FreeSWITCH. Not tested yet: real Android phones, Linux and calls between two networks (see [TODO.md](../TODO.md) section 7).
 
 ## Run it
 ```sh
@@ -48,13 +48,17 @@ Every call has a video line from the start, so **Camera** and **Share screen** w
 - Calls to desk phones and Discord stay voice only.
 - `packages/sip_ua` is a patched copy: the original turns the camera on without asking.
 
-Test a real call with screen share on one PC: run `node integration_test/sip_relay.mjs`, then `flutter test integration_test/video_call_test.dart -d windows`.
+Test a real call with screen share on one PC: run `node integration_test/sip_relay.mjs`, then `flutter test integration_test/video_call_test.dart -d windows`. With a real test server and FreeSWITCH, add `--dart-define=LOCALPHONE_TEST_URL=http://your-test-server:8787`: that also checks voicemail, the echo test and that LocalPhone refuses emergency numbers (the call only goes to your own FreeSWITCH, which has no outside line).
 
-## Push notifications (Android)
+## Ringing while the app is closed (Android)
+**Self-hosted (no Google):** turn on Settings > **Stay connected**. The app keeps its own connection to your server open, also after a restart of the phone. Android shows a permanent notification for this, and asks you to exclude LocalPhone from battery saving: allow it, or calls may come late. Some brands (Samsung, Xiaomi, Huawei...) have an extra battery list; see https://dontkillmyapp.com.
+
+**Firebase (optional):** uses Google's push service instead, without the permanent notification.
 1. Create a Firebase project, add an Android app with package `com.nekosunevr.localphone`, and download `google-services.json` to `android/app/`.
 2. That's all for the app: the build picks the file up by itself. For GitHub Actions, put its contents in the secret `GOOGLE_SERVICES_JSON`.
 3. Server: create a service-account key (Firebase console > Project settings > Service accounts) and set `LOCALPHONE_FCM_SERVICE_ACCOUNT=/path/to/key.json`.
-Without these, the app still works while it's open (live event stream); it just won't ring while closed.
+
+With neither of them, the app only rings while it is open.
 
 ## Sounds and icons
 `node ../tools/gen-sounds.ts` and `node ../tools/gen-icons.ts` regenerate `assets/` (they're already generated).

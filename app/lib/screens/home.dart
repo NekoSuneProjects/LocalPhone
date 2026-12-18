@@ -35,24 +35,21 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     Sounds.load();
-    widget.api.refreshMe().then((u) {
-      if (mounted) setState(() {});
-      _setupCalling(u.displayName);
-      PushService.start(widget.api, onAnswer: _answerFromLockScreen, onDecline: widget.sip.hangup).catchError((_) {});
-    }).catchError((e) {
-      if (e is ApiException && e.status == 401) widget.onLogout();
-    });
+    _connect();
     DesktopTray.start();
     widget.sip.onVideo = (number, video) => widget.api.callMedia('+$number', video.name).catchError((_) {}); // only a hint
     widget.sip.onNotice = (m) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
     };
     _loadDnd();
-    _events = widget.api.events().listen((ev) {
+    _events = widget.api.events(canWake: () => PushService.stay.value, onAlive: () { if (PushService.stay.value) widget.sip.stayRegistered(); }).listen((ev) {
       final d = ev['data'] as Map<String, dynamic>;
       final type = ev['type'];
       if (type == 'call.media') return widget.sip.remoteVideo((d['from'] as String).replaceFirst('+', ''), d['video'] != 'off');
-      if (type == 'call.incoming' || type == 'call.answered') return; // the SIP connection handles ringing
+      if (type == 'call.incoming') { PushService.ring(d).catchError((_) {}); return; } // app on screen: the SIP connection handles ringing
+      // Answered on another device, or the caller gave up: stop ringing here.
+      if ((type == 'call.answered' || type == 'call.missed') && widget.sip.current == null) PushService.callEnded().catchError((_) {});
+      if (type == 'call.answered') return;
       if (type == 'typing' || type == 'message.updated' || type == 'message.status') {
         _messagesKey.currentState?.onLiveEvent(ev);
         return;
@@ -73,9 +70,27 @@ class _HomeScreenState extends State<HomeScreen> {
       if (text != null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
         DesktopTray.notify('LocalPhone', text);
+        if (!_dnd) PushService.notify('LocalPhone', text).catchError((_) {});
       }
     });
     widget.sip.addListener(_onSip);
+  }
+
+  /// Log in to calling. No network yet (e.g. the phone just started): keep trying.
+  Future<void> _connect() async {
+    while (mounted) {
+      try {
+        final u = await widget.api.refreshMe();
+        if (!mounted) return;
+        setState(() {});
+        _setupCalling(u.displayName);
+        PushService.start(widget.api, onAnswer: _answerFromLockScreen, onDecline: widget.sip.hangup).catchError((_) {});
+        return;
+      } catch (e) {
+        if (e is ApiException && e.status == 401) return widget.onLogout();
+      }
+      await Future.delayed(const Duration(seconds: 10));
+    }
   }
 
   Future<void> _loadDnd() async {

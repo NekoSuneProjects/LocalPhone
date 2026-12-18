@@ -1,8 +1,9 @@
 # LocalPhone — TODO
 
 > [x] = done, [~] = partly done (the note says what is missing), [ ] = not started.
-> Tested: server (33 tests), bridge (5 tests) and app (5 tests, analyzer clean) pass; the Windows app and Android APK build, and the app was checked against a real local server (accounts, texts, settings, admin).
-> NOT tested yet: anything that needs a live FreeSWITCH, Discord, Firebase or real phones. Do the checklist in section 7 before a public release.
+> Tested: server (34 tests), bridge (5 tests) and app (5 tests, analyzer clean) pass; the Windows app and Android APK build, and the app was checked against a real local server (accounts, texts, settings, admin).
+> Also tested on one PC with the real server and FreeSWITCH (built by `freeswitch/build.sh`): app-to-app call, screen share both ways, hold, declined call to voicemail, echo test, calls without a password are refused.
+> NOT tested yet: the Docker stack as a whole, calls between two networks, leaving a voicemail message, Discord, Firebase and real phones. Do the checklist in section 7 before a public release.
 
 
 Private phone network (Talkatone-style) for Windows, Linux and Android, plus a Discord bot.
@@ -100,7 +101,7 @@ LocalPhone **cannot** reach real emergency services, so these numbers must never
   - [x] Voicemail
   - [x] (dial *3 + room) Conference rooms (group calls)
 - [x] Messaging service (WebSocket): SMS-style texts, delivery and read receipts, offline queue.
-- [x] Push notifications (Firebase FCM) so Android rings while the app is closed.
+- [x] Android rings while the app is closed: "Stay connected" (own server, no Google), or Firebase push (optional).
 - [x] (deploy/docker-compose.yml + short-lived TURN credentials) coturn TURN/STUN server for NAT traversal.
 - [x] Event bus (Redis pub/sub or the ESL socket) so the bot knows about calls and texts in real time.
 
@@ -278,7 +279,7 @@ Build the bot as **one core + adapters**, so every platform gets the same featur
 - [x] Number recycling cooldown when an account is deleted
 
 ## 6. Build order (milestones)
-1. [~] FreeSWITCH + 2 test numbers (configs ready in `freeswitch/`; needs a Linux server to run)
+1. [x] FreeSWITCH + 2 test numbers (tested on one PC, see the top of this file)
 2. [x] DB + auth API + "only internal numbers" dialplan + number generator + hard-coded support line
 3. [x] Bot text bridge (both ways): Discord, Matrix, Stoat (Stoat untested live)
 4. [x] Flutter app: compiles, analyzer clean, tests pass
@@ -291,17 +292,17 @@ Build the bot as **one core + adapters**, so every platform gets the same featur
 ## 7. Before the first public release
 Things only the owner can do:
 - [ ] Linux VPS with a public IP + domain; fill in `.env` and start `docker compose` (section "Docker" in README.md)
-- [ ] Free SignalWire token, saved as the repository secret `SIGNALWIRE_TOKEN` (FreeSWITCH image)
 - [ ] Android signing key as repository secrets (app/README.md). Keep a backup: without it, installed apps can never be updated
-- [ ] Firebase project (`GOOGLE_SERVICES_JSON` secret + server key) so Android rings while the app is closed
-- [ ] Discord bot token
+- [ ] Optional: Firebase project (`GOOGLE_SERVICES_JSON` secret + server key). Without it, Android users turn on Settings > Stay connected
+- [ ] Optional: Discord bot token
 - [ ] Repository variable `LOCALPHONE_URL` = `https://your-domain`, so the app starts with the right server
 - [ ] Privacy policy page (app stores require one: the app uses microphone, camera, location and stores messages)
 
 Live test with two phones/PCs, on different networks (Wi-Fi and mobile data):
 - [ ] Call both ways, hear each other; hang up from either side; decline goes to voicemail
-- [ ] Dial 911 and 999: warning, no call
-- [ ] Android with the app closed and the screen locked: it rings, Answer connects the call
+- [ ] Dial 911 and 999 **in the LocalPhone app only, never on a real phone**: warning, no call. (LocalPhone has no outside line, so this can't reach emergency services)
+- [ ] Security: a SIP app without a password can't call, and a login can't register as another number
+- [ ] Android with "Stay connected" on, the app swiped away and the screen locked for an hour: it rings, Answer connects the call. Again after restarting the phone
 - [ ] Android: during a call, open another app and lock the screen: the other side still hears you (CallService.kt keeps microphone, camera and screen share going)
 - [ ] Hold (music plays), blind + attended transfer, merge, call waiting, video, screen share
 - [ ] Video through FreeSWITCH (VP8): camera on/off from a voice call, screen share from Android, Windows and Linux, video call between two networks

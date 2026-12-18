@@ -14,8 +14,14 @@
     <param name="ext-sip-ip" value="auto-nat"/>
     <param name="ext-rtp-ip" value="auto-nat"/>
     <param name="auth-calls" value="true"/>
-    <!-- The Discord bot (see acl.conf.lp-bot.xml) may call without a password -->
-    <param name="apply-inbound-acl" value="lp-bot"/>
+    <!-- Everybody logs in here. The Discord bot has its own profile: lp-bot.xml -->
+    <!-- SECURITY: a login may only be used for its own number, never to receive somebody else's calls -->
+    <param name="inbound-reg-force-matching-username" value="true"/>
+    <param name="auth-subscriptions" value="true"/>
+    <param name="log-auth-failures" value="true"/>
+    <!-- FreeSWITCH keeps time itself: prompts also play while the caller is muted or sends no sound -->
+    <param name="rtp-timer-name" value="soft"/>
+    <param name="hold-music" value="$${hold_music}"/>
     <param name="accept-blind-reg" value="false"/>
     <param name="accept-blind-auth" value="false"/>
     <param name="force-register-domain" value="$${domain}"/>
@@ -33,7 +39,10 @@
     <!-- Plain WS for a TLS reverse proxy (Caddy: wss://phone.example.org/sip -> :5066). Bind to localhost only. -->
     <param name="ws-binding" value="127.0.0.1:5066"/>
     <param name="tls-cert-dir" value="$${certs_dir}"/>
+    <!-- Where to send sound: a public address if the phone has one, else its address on the home network or VPN -->
     <param name="apply-candidate-acl" value="wan.auto"/>
+    <param name="apply-candidate-acl" value="rfc1918.auto"/>
+    <param name="apply-candidate-acl" value="any_v4.auto"/>
     <param name="rtp-timeout-sec" value="300"/>
     <param name="rtp-hold-timeout-sec" value="1800"/>
     <param name="manage-presence" value="true"/>

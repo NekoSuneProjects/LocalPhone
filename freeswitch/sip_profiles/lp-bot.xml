@@ -1,0 +1,21 @@
+<!-- Private entrance for the Discord bot (port 5062). It may call without a password, so it only listens on this machine
+     unless LOCALPHONE_BOT_IPS names another one. Never put this ACL on the "localphone" profile: app calls arrive there
+     through the local HTTPS proxy, so "trust this machine" would mean "trust everybody". -->
+<profile name="lp-bot">
+  <gateways/>
+  <settings>
+    <param name="context" value="localphone"/>
+    <param name="dialplan" value="XML"/>
+    <param name="sip-port" value="5062"/>
+    <param name="sip-ip" value="127.0.0.1"/>
+    <param name="rtp-ip" value="127.0.0.1"/>
+    <param name="auth-calls" value="true"/>
+    <param name="rtp-timer-name" value="soft"/>
+    <param name="apply-inbound-acl" value="lp-bot"/>
+    <param name="accept-blind-reg" value="false"/>
+    <param name="accept-blind-auth" value="false"/>
+    <param name="disable-register" value="true"/>
+    <param name="inbound-codec-prefs" value="PCMU"/>
+    <param name="outbound-codec-prefs" value="PCMU"/>
+  </settings>
+</profile>

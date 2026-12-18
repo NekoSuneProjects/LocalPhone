@@ -99,6 +99,7 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
     final domain = p.getString('sip.domain');
     final wss = p.getString('sip.wss');
     if (user == null || pass == null || domain == null || wss == null) return false;
+    _name = displayName;
     final s = UaSettings()
       ..transportType = TransportType.WS
       ..webSocketUrl = wss
@@ -116,6 +117,7 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
 
   /// Log this device out of calling (used on log out, so the next user doesn't get these calls).
   Future<void> disconnect() async {
+    _name = null;
     current?.call.hangup();
     other?.call.hangup();
     if (registration.state != RegistrationStateEnum.NONE) helper.stop();
@@ -125,6 +127,21 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
       await p.remove('sip.$k');
     }
     notifyListeners();
+  }
+
+  DateTime _loginAt = DateTime.now();
+  String? _name;
+
+  /// Called while the phone sleeps, when timers don't run: renew the calling login before the server forgets it (10 minutes).
+  void stayRegistered() {
+    final age = DateTime.now().difference(_loginAt);
+    if (_name == null || current != null || age < Duration(minutes: registered ? 4 : 1)) return;
+    _loginAt = DateTime.now();
+    if (registered) {
+      helper.register();
+    } else {
+      unawaited(connect(_name!).catchError((_) => false));
+    }
   }
 
   Future<bool> waitRegistered([Duration max = const Duration(seconds: 12)]) async {
@@ -433,7 +450,7 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
       call.hangup({'status_code': 486}); // already two calls
       return;
     }
-    final number = call.remote_identity ?? '';
+    final number = (call.remote_identity ?? '').replaceFirst('+', ''); // FreeSWITCH sends callers as +1202...
     final name = call.remote_display_name ?? '';
     final info = CallInfo(call, incoming: incoming, number: number, video: incoming ? call.session.request?.getHeader('X-LP-Video') == '1' : _nextVideo,
         title: (incoming ? null : _nextTitle) ?? (name.isNotEmpty ? name : (number.isEmpty ? 'Unknown' : number)));
@@ -478,6 +495,7 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
   @override
   void registrationStateChanged(RegistrationState state) {
     registration = state;
+    if (registered) _loginAt = DateTime.now();
     notifyListeners();
   }
 

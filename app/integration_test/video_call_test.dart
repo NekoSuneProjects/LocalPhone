@@ -1,13 +1,18 @@
 // A real call between two copies of the calling engine on this PC, with screen sharing.
 //   node integration_test/sip_relay.mjs     (in another window)
 //   flutter test integration_test/video_call_test.dart -d windows     (or -d linux)
+// With a real LocalPhone server and FreeSWITCH instead of the relay, add: --dart-define=LOCALPHONE_TEST_URL=http://127.0.0.1:8787
+// (it creates two throwaway accounts there, so use a test server).
 // Needs a microphone (both ends are muted at once). The camera is never opened; the shared picture stays on this PC.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:localphone/api.dart';
 import 'package:localphone/sip.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const server = String.fromEnvironment('LOCALPHONE_TEST_URL');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -24,8 +29,18 @@ void main() {
       expect(ok(), isTrue, reason: what);
     }
 
+    final numbers = <String>[];
+    final apis = <Api>[];
     Future<SipService> phone(String user) async {
-      await SipService.saveCredentials({'username': user, 'password': 'x', 'domain': 'lp.test', 'wssUrl': 'ws://127.0.0.1:8798', 'iceServers': []});
+      var login = <String, dynamic>{'username': user, 'password': 'x', 'domain': 'lp.test', 'wssUrl': 'ws://127.0.0.1:8798', 'iceServers': []};
+      if (server.isNotEmpty) {
+        final api = Api(server, null);
+        await api.register('t${DateTime.now().microsecondsSinceEpoch}', 'password123', 'US');
+        login = await api.sipCredentials();
+        apis.add(api);
+      }
+      numbers.add(user = login['username']);
+      await SipService.saveCredentials(login);
       final s = SipService();
       await s.connect(user);
       return s;
@@ -33,10 +48,10 @@ void main() {
 
     final a = await phone('12025550142'), b = await phone('12025550143');
     final told = <String>[];
-    a.onVideo = (number, v) { told.add(v.name); b.remoteVideo('12025550142', v != VideoSource.off); };
+    a.onVideo = (number, v) { told.add(v.name); b.remoteVideo(numbers[0], v != VideoSource.off); };
     await until('both registered', () => a.registered && b.registered);
 
-    expect(await a.call('12025550143'), isTrue);
+    expect(await a.call(numbers[1]), isTrue);
     await until('b rings', () => b.current?.ringing == true);
     expect(b.current!.video, isFalse, reason: 'a voice call must not look like a video call');
     b.answer();
@@ -94,9 +109,28 @@ void main() {
     await until('call ended on both ends', () => a.current == null && b.current == null);
 
     // The other direction, declined.
-    expect(await b.call('12025550142'), isTrue);
+    expect(await b.call(numbers[0]), isTrue);
     await until('a rings', () => a.current?.ringing == true);
     a.hangup();
-    await until('declined', () => a.current == null && b.current == null);
+    if (server.isEmpty) return until('declined', () => a.current == null && b.current == null);
+
+    // Real server: a declined caller gets voicemail, the echo test answers, and 911 is warned about and hung up.
+    await until('voicemail answers', () => a.current == null && b.current?.connectedAt != null);
+    b.toggleMute();
+    await Future.delayed(const Duration(seconds: 25)); // greeting, beep, a few seconds of silence as the message
+    b.hangup();
+    await until('voicemail ended', () => b.current == null);
+    expect(await a.call('12025550101'), isTrue);
+    await until('echo test answers', () => a.current?.connectedAt != null);
+    a.toggleMute();
+    a.hangup();
+    await until('echo test ended', () => a.current == null);
+    final message = await apis[0].voicemails();
+    expect(message, hasLength(1), reason: 'the message reached the voicemail box');
+
+    expect(await a.call('911'), isTrue);
+    await until('911 is answered with a warning', () => a.current?.connectedAt != null);
+    a.toggleMute();
+    await until('911 is hung up by the server', () => a.current == null);
   });
 }

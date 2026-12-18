@@ -1,15 +1,15 @@
 # LocalPhone - full stack with Docker.
 #   cp .env.docker.example .env      # fill in secrets
-#   docker compose pull && docker compose up -d
-# Images are built by GitHub Actions (.github/workflows/docker.yml) and published to GHCR.
-# To build locally instead:  docker compose build   (FreeSWITCH needs: --secret, see freeswitch/README.md)
+#   docker compose up -d --build     # builds everything on this machine (FreeSWITCH takes a while the first time)
+# Everything runs on your own server: no account, token or paid service is needed.
+# Optional: let GitHub Actions build the images (.github/workflows/docker.yml), then: docker compose pull && docker compose up -d
 #
 # Everything uses host networking: SIP/RTP (calls) and the bot's voice need real ports, not Docker NAT.
 
 
 services:
   server:
-    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-server:${LOCALPHONE_TAG:-latest}
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/nekosuneprojects}/localphone-server:${LOCALPHONE_TAG:-latest}
     build: { context: ., target: server }
     env_file: .env
     environment:
@@ -25,7 +25,7 @@ services:
     restart: unless-stopped
 
   bridge:
-    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-bridge:${LOCALPHONE_TAG:-latest}
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/nekosuneprojects}/localphone-bridge:${LOCALPHONE_TAG:-latest}
     build: { context: ., target: bridge }
     env_file: .env
     environment:
@@ -37,10 +37,8 @@ services:
     restart: unless-stopped
 
   freeswitch:
-    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/your-github-name}/localphone-freeswitch:${LOCALPHONE_TAG:-latest}
-    build:
-      context: ./freeswitch
-      secrets: [signalwire_token]
+    image: ${LOCALPHONE_IMAGE_PREFIX:-ghcr.io/nekosuneprojects}/localphone-freeswitch:${LOCALPHONE_TAG:-latest}
+    build: { context: ./freeswitch }
     env_file: .env
     environment:
       LOCALPHONE_SERVER_URL: http://127.0.0.1:${LOCALPHONE_PORT:-8787}
@@ -50,7 +48,7 @@ services:
       - fs-recordings:/var/lib/freeswitch/recordings
       - greetings:/srv/localphone/greetings:ro
       - hold-music:/srv/localphone/moh
-      - ./deploy/tls:/etc/freeswitch/tls:ro              # optional: wss.pem for direct WSS on 7443
+      - ./deploy/tls:/etc/localphone/tls:ro              # optional: wss.pem for direct WSS on 7443
     network_mode: host
     depends_on: [server]
     restart: unless-stopped
@@ -65,6 +63,7 @@ services:
       - --use-auth-secret
       - --static-auth-secret=${LOCALPHONE_TURN_SECRET:?set LOCALPHONE_TURN_SECRET in .env}
       - --realm=${LOCALPHONE_DOMAIN:-phone.example.org}
+      - "${LOCALPHONE_EXTERNAL_IP:+--external-ip=${LOCALPHONE_EXTERNAL_IP}}"   # home server behind a router
       - --min-port=49160
       - --max-port=49200
       - --no-cli
@@ -83,10 +82,6 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
     restart: unless-stopped
-
-secrets:
-  signalwire_token:
-    environment: SIGNALWIRE_TOKEN
 
 volumes:
   server-data:

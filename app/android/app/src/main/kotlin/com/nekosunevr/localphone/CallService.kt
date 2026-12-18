@@ -37,8 +37,10 @@ class CallService : Service() {
         return START_NOT_STICKY
     }
 
-    /** The app was swiped away: the call is gone, so is the notification. */
-    override fun onTaskRemoved(rootIntent: Intent?) = stopSelf()
+    /** The app was swiped away: the call is gone (unless the app stays connected), so is the notification. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!StayService.enabled(this)) stopSelf()
+    }
 
     private fun show(camera: Boolean, screen: Boolean) {
         val manager = getSystemService(NotificationManager::class.java)

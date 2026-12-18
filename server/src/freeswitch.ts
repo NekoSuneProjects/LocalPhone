@@ -79,16 +79,17 @@ export interface DialplanDeps {
 
 const SIT = 'tone_stream://%(274,0,913.8);%(274,0,1370.6);%(380,0,1776.7)';
 /** The Discord bot speaks G.711 audio only: don't offer it video. */
-const botLeg = (e164: string, bot: string) => `[absolute_codec_string=PCMU]sofia/localphone/sip:${sipUser(e164)}@${bot}`;
+const botLeg = (e164: string, bot: string) => `[absolute_codec_string=PCMU]sofia/lp-bot/sip:${sipUser(e164)}@${bot}`;
 const vm = (e164: string): Action => ['voicemail', `default \${domain_name} ${sipUser(e164)}`];
 
 export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string {
   const dest = params.get('Caller-Destination-Number') ?? params.get('destination_number') ?? '';
-  // Who is calling? Only trust: the authenticated SIP user, or the From user when the call comes from the trusted bot IP.
+  // Who is calling? Only trust: the authenticated SIP user, or the From user when the call comes from the trusted bot IP
+  // through the bot's own SIP profile. (App calls come through the HTTPS proxy on this machine, so the IP alone proves nothing.)
   // (A logged-in device could put anything in From, so never trust From alone.)
   const authUser = params.get('variable_sip_auth_username') ?? '';
   const fromUser = params.get('variable_sip_from_user') ?? '';
-  const netIp = params.get('variable_sip_network_ip') ?? '';
+  const netIp = params.get('variable_sofia_profile_name') === 'lp-bot' ? params.get('variable_sip_network_ip') ?? '' : '';
   const callerSip = authUser || (deps.trustedIps.includes(netIp) ? fromUser : '') || params.get('variable_lp_from')?.replace(/^\+/, '') || '';
   const caller = e164FromSip(callerSip);
   const home = caller ? deps.numbering.locate(caller)?.plan.country : undefined;
@@ -243,7 +244,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
 export function directoryXml(domain: string, user: string, a1: string, callerName: string, vmPassword: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <document type="freeswitch/xml"><section name="directory"><domain name="${esc(domain)}">
-<params><param name="dial-string" value="{presence_id=\${dialed_user}@\${dialed_domain}}\${sofia_contact(*/\${dialed_user}@\${dialed_domain})},\${verto_contact(\${dialed_user}@\${dialed_domain})}"/></params>
+<params><param name="dial-string" value="{presence_id=\${dialed_user}@\${dialed_domain}}\${sofia_contact(*/\${dialed_user}@\${dialed_domain})}"/></params>
 <user id="${esc(user)}">
 <params><param name="a1-hash" value="${esc(a1)}"/><param name="vm-password" value="${esc(vmPassword)}"/><param name="vm-enabled" value="true"/></params>
 <variables>

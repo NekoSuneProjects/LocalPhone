@@ -126,7 +126,9 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
   /** STUN + short-lived TURN credentials (coturn --use-auth-secret REST scheme). */
   const iceServersFor = (who: string) => {
-    const servers: { urls: string; username?: string; credential?: string }[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+    // Only our own servers: coturn answers STUN on the same port as TURN.
+    const stun = (config.turnUrls ?? []).filter((u) => u.startsWith('turn:')).map((u) => u.replace(/^turn:/, 'stun:').replace(/\?.*$/, ''));
+    const servers: { urls: string; username?: string; credential?: string }[] = [...new Set(stun)].map((urls) => ({ urls }));
     if (config.turnUrls?.length && config.turnSecret) {
       const username = `${Math.floor(Date.now() / 1000) + 24 * 3600}:${who}`;
       const credential = createHmac('sha1', config.turnSecret).update(username).digest('base64');
@@ -169,6 +171,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   // ---- events ----
   const bus = new EventEmitter();
   bus.setMaxListeners(0);
+  /** Users with a phone that stays connected in the background (number of such connections): can be rung without Firebase. */
+  const wakeable = new Map<number, number>();
   const linkedOf = (userId: number): LinkedAccount[] =>
     (db.prepare('SELECT platform, platform_user_id FROM linked_accounts WHERE user_id = ?').all(userId) as {
       platform: string; platform_user_id: string;
@@ -855,7 +859,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         },
         canWake: (e164) => {
           const o = ownerOf(e164);
-          return push.enabled && !!o?.user_id && !!db.prepare('SELECT 1 FROM push_tokens WHERE user_id = ?').get(o.user_id);
+          if (!o?.user_id) return false;
+          return wakeable.has(o.user_id) || (push.enabled && !!db.prepare('SELECT 1 FROM push_tokens WHERE user_id = ?').get(o.user_id));
         },
         pickedUp: (uuid) => picked.delete(uuid),
         onRing: (callee, caller, uuid) => {
@@ -976,6 +981,13 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
       if (req.method === 'GET' && url.pathname === '/api/events') {
         if (userId === null) throw new HttpError(401, 'Login required');
+        if (userId !== null && url.searchParams.get('wake') === '1') {
+          wakeable.set(userId, (wakeable.get(userId) ?? 0) + 1);
+          req.on('close', () => {
+            const n = (wakeable.get(userId) ?? 1) - 1;
+            n > 0 ? wakeable.set(userId, n) : wakeable.delete(userId);
+          });
+        }
         return openStream(req, res, (ev) => ev.recipientUserId === userId);
       }
       if (req.method === 'GET' && url.pathname === '/api/bridge/events') {
