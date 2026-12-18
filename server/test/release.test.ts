@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createServer } from 'node:http';
 import { Credits } from '../src/credits.ts';
+import { Releases } from '../src/releases.ts';
 import { createApp } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
@@ -554,4 +555,34 @@ test('credits: only ads confirmed by Google count, once each, with a daily limit
   const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
   assert.equal((await call('POST', '/api/admin/credits', { username: 'credit_user', amount: 5 }, boss)).data.balance, 5);
   assert.equal((await call('POST', '/api/admin/credits', { username: 'credit_user', amount: -6 }, boss)).status, 400);
+});
+
+test('the website offers the newest release on GitHub', async (t) => {
+  const gh = 'https://github.com/a/b/releases/download/v1.2.3/';
+  const asset = (name: string, created_at: string) => ({ name, size: 5, created_at, browser_download_url: gh + name });
+  let status = 404, asked = 0;
+  const github = createServer((req, res) => {
+    asked++;
+    assert.equal(req.url, '/repos/a/b/releases/latest');
+    res.writeHead(status).end(JSON.stringify({ tag_name: 'v1.2.3', published_at: '2026-12-18T20:00:00Z', assets: [
+      asset('LocalPhone-Setup.exe', '2026-12-18T19:00:00Z'), asset('LocalPhone-windows-x64.zip', '2026-12-18T19:00:01Z'), asset('LocalPhone.apk', '2026-12-18T19:00:02Z'),
+      { ...asset('LocalPhone-x86_64.AppImage', '2026-12-18T19:00:03Z'), browser_download_url: 'https://evil.example/x.AppImage' }] }));
+  });
+  await new Promise<void>((r) => github.listen(0, '127.0.0.1', r));
+  t.after(() => { github.closeAllConnections(); github.close(); });
+  const api = `http://127.0.0.1:${(github.address() as AddressInfo).port}`;
+  assert.equal(await new Releases('a/b', api).latest(), null); // nothing published yet
+  status = 200; asked = 0;
+  const site = createApp({ ...config, githubRepo: 'a/b', githubApi: api }, openDb(':memory:'));
+  await new Promise<void>((r) => site.server.listen(0, '127.0.0.1', () => r()));
+  t.after(() => { site.server.closeAllConnections(); site.server.close(); });
+  const web = `http://127.0.0.1:${(site.server.address() as AddressInfo).port}`;
+  const { release } = (await (await fetch(web + '/api/releases/latest')).json()) as any;
+  assert.deepEqual([release.version, release.releasedAt, release.builtAt, Object.keys(release.files)], ['1.2.3', '2026-12-18T20:00:00Z', '2026-12-18T19:00:03Z', ['windows', 'android']]);
+  const to = async (path: string) => (await fetch(web + path, { redirect: 'manual' })).headers.get('location');
+  assert.equal(await to('/download/windows'), gh + 'LocalPhone-Setup.exe');
+  assert.equal(await to('/download/android'), gh + 'LocalPhone.apk');
+  assert.equal(await to('/download/linux'), 'https://github.com/a/b/releases');
+  assert.equal(await to('/download'), '/#download');
+  assert.equal(asked, 1); // remembered, not asked for every visitor
 });

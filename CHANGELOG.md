@@ -4,6 +4,7 @@
 
 ### New
 - New address: https://localphone.nekosunevr.co.uk. The apps switch to it by themselves and you stay logged in
+- Website: download buttons for Windows, Android and Linux, with the newest version and how long ago it was built and released
 - Homepage at /, with log in (/login) and sign up (/signup). The web app moved to /app
 - Terms (/tos) and Privacy Policy (/privacy)
 

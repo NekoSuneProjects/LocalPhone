@@ -22,6 +22,7 @@ import type { Features } from './features.ts';
 import { isDnd } from './settings.ts';
 import { FLAGS } from './numbering/plans.ts';
 import { Push, eventToPush } from './push.ts';
+import { Releases, type Platform } from './releases.ts';
 import { createIntegrations } from './integrations.ts';
 import type { EslHandle } from './esl.ts';
 import { dialplanXml, directoryXml, NOT_FOUND_XML, a1Hash, newSipSalt, sipPassword, sipUser, e164FromSip } from './freeswitch.ts';
@@ -246,6 +247,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     if (userId) emit({ type: 'sync', recipientUserId: userId, recipientLinked: [], data: { what } });
   };
   const credits = new Credits(db, { unit: config.admobRewardedUnit ?? '', credits: config.adCredits ?? 2, perDay: config.adsPerDay ?? 10, keysUrl: config.admobKeysUrl });
+  const releases = new Releases(config.githubRepo || 'NekoSuneProjects/LocalPhone', config.githubApi);
   const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
   bus.on('event', (ev: LpEvent) => {
     if (!ev.recipientUserId || !push.enabled) return;
@@ -487,6 +489,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       return { balance: credits.balance(t.id) };
     }],
 
+    ['GET', /^\/api\/releases\/latest$/, async () => ({ release: await releases.latest(), page: releases.page })],
     ['GET', /^\/api\/plans$/, () => ({
       defaultCountry: numbering.defaultCountry,
       plans: [...numbering.plans.values()].map((p) => ({
@@ -1149,6 +1152,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const webTypes = new Map([
     ['/', 'text/html; charset=utf-8'],
     ['/app.js', 'text/javascript; charset=utf-8'],
+    ['/home.js', 'text/javascript; charset=utf-8'],
     ['/phone.js', 'text/javascript; charset=utf-8'],
     ['/jssip.js', 'text/javascript; charset=utf-8'],
     ['/favicon.ico', 'image/x-icon'],
@@ -1169,6 +1173,13 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('token');
       const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : userFromLogin(bearer)) : null;
       // Web client (static files from server/web)
+      // Links that always give the newest app: /download/windows, /download/android, /download/linux
+      const download = req.method === 'GET' && /^\/download(?:\/(windows|android|linux))?\/?$/.exec(url.pathname);
+      if (download) {
+        const file = download[1] ? (await releases.latest())?.files[download[1] as Platform]?.url ?? releases.page : '/#download';
+        res.writeHead(302, { location: file, 'cache-control': 'no-store' });
+        return res.end();
+      }
       if (req.method === 'GET' && url.pathname === '/terms') { res.writeHead(308, { location: '/tos' }); return res.end(); }
       const page = url.pathname.replace(/(.)\/$/, '$1');
       const webType = webTypes.get(page);

@@ -33,16 +33,22 @@
   .band { background:#131d33; border-block:1px solid var(--line); padding:3.5rem 0; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap:1.75rem 2.5rem; margin:0; }
   dt { font-weight:700; } dd { margin:.2rem 0 0; color:var(--dim); }
-  .steps { padding-top:3.5rem; padding-bottom:3.5rem; } .steps ol { margin:0 0 1.75rem; padding-left:1.3rem; } .steps li { margin:.5rem 0; padding-left:.4rem; } .steps li::marker { color:#5eead4; font-weight:700; }
+  .steps { padding-top:3.5rem; padding-bottom:3.5rem; } ol { margin:0 0 1.75rem; padding-left:1.3rem; } ol li { margin:.5rem 0; padding-left:.4rem; } ol li::marker { color:#5eead4; font-weight:700; }
+  .nav { color:var(--fg); text-decoration:none; padding:.6rem .4rem; } .nav:hover { text-decoration:underline; }
+  [hidden] { display:none !important; } html { scroll-behavior:smooth; } @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+  .dl { display:flex; flex-wrap:wrap; gap:.75rem; } .dl small { font-weight:400; } .tip { color:var(--dim); max-width:46rem; margin-bottom:0; }
+  .soon, .soon:hover { background:none; color:var(--dim); border:1px dashed #64748b; }
+  .new { display:inline-block; padding:0 .6rem; border-radius:99px; background:#5eead4; color:#04211e; font-size:.85rem; font-weight:600; }
   .warn { border:1px solid #f59e0b; border-radius:12px; padding:1rem 1.25rem; background:var(--card); }
   footer { border-top:1px solid var(--line); color:var(--dim); } footer .wrap { display:flex; flex-wrap:wrap; gap:.5rem 1.5rem; padding-top:1.5rem; padding-bottom:2rem; } footer span { margin-right:auto; }
   @media (max-width:760px) { .hero { grid-template-columns:1fr; gap:2.5rem; padding-top:2rem; padding-bottom:3rem; } }
-  @media (max-width:420px) { header .wrap { gap:.5rem; } header .btn { padding:.45rem .7rem; } }
+  @media (max-width:420px) { .nav { display:none; } header .wrap { gap:.5rem; } header .btn { padding:.45rem .7rem; } }
 </style>
 </head>
 <body>
 <header><nav class="wrap" aria-label="Main">
   <a class="logo" href="/"><img src="/logo.png" alt="" width="36" height="36">LocalPhone</a>
+  <a class="nav" href="#download">Download</a>
   <a class="btn ghost" href="/login">Log in</a>
   <a class="btn" href="/signup">Sign up</a>
 </nav></header>
@@ -66,7 +72,21 @@
       <div><dt>Run your own</dt><dd>You can host your own server. The code is <a href="https://github.com/NekoSuneProjects/LocalPhone">on GitHub</a>.</dd></div>
     </dl>
   </div></section>
-  <section class="wrap steps">
+  <section class="wrap steps" id="download" aria-labelledby="dlTitle">
+    <h2 id="dlTitle">Download the app</h2>
+    <div class="dl">
+      <a class="btn" data-file="windows" href="/download/windows">Windows <small></small></a>
+      <a class="btn" data-file="android" href="/download/android">Android APK <small></small></a>
+      <a class="btn" data-file="linux" href="/download/linux">Linux <small></small></a>
+      <span class="btn soon">macOS <small>Coming soon</small></span>
+      <span class="btn soon">iPhone and iPad <small>Coming soon</small></span>
+    </div>
+    <p id="dlInfo" role="status" hidden><strong>Version <span id="dlVersion"></span></strong> <span class="new" id="dlNew" hidden>New version</span><br>
+      Released <time id="dlReleased"></time> · Built <time id="dlBuilt"></time> · <a href="https://github.com/NekoSuneProjects/LocalPhone/releases/latest">What's new</a></p>
+    <p id="dlNone" hidden>The first download is on its way. Until then, <a href="/app">use LocalPhone in your browser</a>.</p>
+    <p class="tip">Already have the app? Install the new version over the old one and you stay logged in. Android asks you to allow installs from your browser the first time. Windows may show a warning: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+  </section>
+  <section class="band"><div class="wrap">
     <h2>How to start</h2>
     <ol>
       <li><a href="/signup">Sign up</a> with a username and password. You don't need an email address.</li>
@@ -74,8 +94,9 @@
       <li>Share it with friends on LocalPhone and start calling.</li>
     </ol>
     <p class="warn"><strong>LocalPhone is not a real phone service.</strong> It can't reach normal phone numbers or emergency services such as 999, 911 or 112. In an emergency, use a normal phone.</p>
-  </section>
+  </div></section>
 </main>
 <footer><div class="wrap"><span>LocalPhone by NekoSuneVR</span><a href="/tos">Terms</a><a href="/privacy">Privacy</a><a href="https://github.com/NekoSuneProjects/LocalPhone">GitHub</a></div></footer>
+<script src="/home.js"></script>
 </body>
 </html>

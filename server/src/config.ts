@@ -14,6 +14,10 @@ export interface Config {
   adCredits?: number;
   adsPerDay?: number;
   admobKeysUrl?: string;
+  /** GitHub project whose newest release the website offers for download. */
+  githubRepo?: string;
+  /** GitHub API base (override for tests). */
+  githubApi?: string;
   /** Shared key for trusted services (bot bridge, FreeSWITCH). Empty = bridge API disabled. */
   serviceKey: string;
   /** SIP domain/realm FreeSWITCH uses (its domain_name). */
@@ -87,6 +91,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminUsers: list(env.LOCALPHONE_ADMIN_USERS, '').map((u) => u.toLowerCase()),
     botSip: env.LOCALPHONE_BOT_SIP ?? '',
     botIps: list(env.LOCALPHONE_BOT_IPS, ''),
+    githubRepo: env.LOCALPHONE_GITHUB_REPO || 'NekoSuneProjects/LocalPhone',
     whisperCmd: env.LOCALPHONE_WHISPER_CMD ?? '',
     mediaDir: env.LOCALPHONE_MEDIA_DIR ?? 'data/media',
     authPerMinute: Number(env.LOCALPHONE_AUTH_PER_MINUTE ?? 10),
