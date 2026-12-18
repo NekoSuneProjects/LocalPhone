@@ -1,6 +1,8 @@
 // Integrations: long-lived API tokens (Home Assistant, scripts), OAuth implicit grant (Alexa account linking),
 // a summary endpoint for dashboards, user webhooks, and click-to-call through FreeSWITCH.
 import { createHash, randomBytes } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
 import type { Db } from './db.ts';
 import type { Config } from './config.ts';
 import type { Numbering } from './numbering/numbers.ts';
@@ -26,6 +28,20 @@ export interface IntegrationHelpers {
 const hash = (t: string) => createHash('sha256').update(t).digest('hex');
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+const PRIVATE = new BlockList();
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
+for (const [net, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) PRIVATE.addSubnet(net, bits, 'ipv6');
+
+/** True if the host only resolves to public addresses (stops users aiming webhooks at our own internal services). */
+export async function isPublicHost(hostname: string): Promise<boolean> {
+  const host = hostname.replace(/^\[|\]$/g, '');
+  const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host, { all: true }).catch(() => []);
+  return addrs.length > 0 && addrs.every((a) => {
+    const mapped = /^::ffff:/i.test(a.address);
+    return !mapped && !PRIVATE.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4');
+  });
+}
+
 export function createIntegrations(h: IntegrationHelpers) {
   const { db, numbering } = h;
 
@@ -49,10 +65,13 @@ export function createIntegrations(h: IntegrationHelpers) {
     if (!ev.recipientUserId || ev.type === 'typing') return;
     const url = h.settingsFor(ev.recipientUserId).webhookUrl;
     if (!url) return;
-    void fetch(url, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: ev.type, data: ev.data, at: Date.now() }), signal: AbortSignal.timeout(5000),
-    }).catch(() => {});
+    void (async () => {
+      if (!h.config.webhookAllowPrivate && !(await isPublicHost(new URL(url).hostname))) return;
+      await fetch(url, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
+        body: JSON.stringify({ type: ev.type, data: ev.data, at: Date.now() }), signal: AbortSignal.timeout(5000),
+      });
+    })().catch(() => {});
   });
 
   const loginPage = (q: URLSearchParams, error = '') => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -110,7 +129,7 @@ ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input typ
       if (!mine.length) return { unreadTexts: 0, missedCalls24h: 0, newVoicemails: 0, lastText: null };
       const ph = mine.map(() => '?').join(',');
       const unread = (db.prepare(`SELECT COUNT(*) n FROM messages WHERE to_e164 IN (${ph}) AND read_at IS NULL AND deleted_at IS NULL`).get(...mine) as { n: number }).n;
-      const missed = (db.prepare(`SELECT COUNT(*) n FROM call_logs WHERE to_e164 IN (${ph}) AND result IN ('dialed','dnd') AND answered_at IS NULL AND started_at > ?`).get(...mine, Date.now() - 86400_000) as { n: number }).n;
+      const missed = (db.prepare(`SELECT COUNT(*) n FROM call_logs WHERE to_e164 IN (${ph}) AND result IN ('dialed','dnd','missed','voicemail','busy') AND answered_at IS NULL AND started_at > ?`).get(...mine, Date.now() - 86400_000) as { n: number }).n;
       const vms = (db.prepare(`SELECT COUNT(*) n FROM voicemails WHERE to_e164 IN (${ph}) AND heard_at IS NULL`).get(...mine) as { n: number }).n;
       const last = db.prepare(`SELECT m.from_e164, m.body, m.created_at, u.display_name FROM messages m LEFT JOIN numbers n ON n.e164 = m.from_e164
         LEFT JOIN users u ON u.id = n.user_id WHERE m.to_e164 IN (${ph}) AND m.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 1`).get(...mine) as any;

@@ -90,7 +90,7 @@ export class Commands {
   async upload(a: LinkedAccount, data: Buffer, mime: string, name: string): Promise<string> {
     const q = new URLSearchParams({ platform: a.platform, platformUserId: a.platformUserId, name });
     const res = await fetch(`${this.api.base}/api/media?${q}`, {
-      method: 'POST', headers: { 'x-service-key': this.api.key, 'content-type': mime }, body: data,
+      method: 'POST', headers: { 'x-service-key': this.api.key, 'content-type': mime }, body: new Uint8Array(data),
     });
     const j: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new ApiError(res.status, j);
@@ -102,6 +102,15 @@ export class Commands {
       const r = await this.api.post<{ messages: any[] }>('/api/bridge/inbox', { ...a, limit: 10 });
       if (!r.messages.length) return ok('📭 No texts yet.');
       return ok('📬 Latest texts:\n' + r.messages.map((m) => `• **${m.from_e164}** (${new Date(m.created_at).toLocaleString()}): ${m.body}`).join('\n'));
+    } catch (e) { return errText(e); }
+  }
+
+  async voicemail(a: LinkedAccount): Promise<Reply & { latest?: number }> {
+    try {
+      const r = await this.api.post<{ unheard: number; voicemails: any[] }>('/api/bridge/voicemail', a);
+      if (!r.voicemails.length) return ok('📼 No voicemail.');
+      return { ...ok(`📼 Voicemail (${r.unheard} new):\n` + r.voicemails.map((v) =>
+        `${v.heard_at ? '•' : '🔴'} **${v.fromDisplay}** (${v.duration_s}s, ${new Date(v.created_at).toLocaleString()})${v.transcript ? `: "${v.transcript}"` : ''}`).join('\n')), latest: r.voicemails[0].id };
     } catch (e) { return errText(e); }
   }
 
@@ -140,9 +149,9 @@ export const mapUrl = (lat: number, lng: number) => `https://www.openstreetmap.o
 export function richText(r: any): string {
   if (!r) return '';
   const out: string[] = [];
-  if (r.card) {
-    out.push(`🃏 **${r.card.title}**${r.card.description ? `\n${r.card.description}` : ''}`);
-    for (const a of r.card.actions ?? []) {
+  for (const c of r.card ? [r.card] : r.carousel ?? []) {
+    out.push(`🃏 **${c.title}**${c.description ? `\n${c.description}` : ''}`);
+    for (const a of c.actions ?? []) {
       out.push(a.type === 'url' ? `🔗 ${a.label}: ${a.value}` : a.type === 'call' ? `📞 ${a.label}: ${a.value}`
         : a.type === 'location' ? `📍 ${a.label}: ${mapUrl(Number(a.value.split(',')[0]), Number(a.value.split(',')[1]))}` : `↩️ ${a.label}`);
     }
@@ -183,6 +192,7 @@ unlink: disconnect this account
 mynumber: show your numbers
 text <number> <message>: send a text (e.g. text +12025550142 hi!)
 inbox: latest texts
+voicemail: your voicemail
 groups: list your group chats
 group create <name> <numbers...>: make a group
 group <id> <message>: text a group

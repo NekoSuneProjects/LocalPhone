@@ -1,14 +1,14 @@
 import { createServer } from 'node:http';
-import { createReadStream } from 'node:fs';
-import { rm, stat, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createReadStream, existsSync } from 'node:fs';
+import { rm, stat, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Config } from './config.ts';
 import { buildPlans } from './numbering/plans.ts';
 import { Numbering } from './numbering/numbers.ts';
-import { openDb, isTaken, claimNumber, seedSystemNumber, logBlocked } from './db.ts';
+import { openDb, isTaken, claimNumber, seedSystemNumber, logBlocked, purgeNumber, purgeVoicemail, releaseNumber } from './db.ts';
 import type { Db } from './db.ts';
 import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts';
 import { RateLimiter } from './ratelimit.ts';
@@ -21,7 +21,7 @@ import { FLAGS } from './numbering/plans.ts';
 import { Push, eventToPush } from './push.ts';
 import { createIntegrations } from './integrations.ts';
 import type { EslHandle } from './esl.ts';
-import { dialplanXml, directoryXml, NOT_FOUND_XML, a1Hash, newSipPassword, sipUser, e164FromSip } from './freeswitch.ts';
+import { dialplanXml, directoryXml, NOT_FOUND_XML, a1Hash, newSipSalt, sipPassword, sipUser, e164FromSip } from './freeswitch.ts';
 
 import { HttpError } from './errors.ts';
 export { HttpError };
@@ -32,7 +32,7 @@ export interface Ctx { req: IncomingMessage; url: URL; params: string[]; body: a
 export interface LinkedAccount { platform: string; platformUserId: string }
 /** Everything pushed to apps (/api/events) and bot bridges (/api/bridge/events). */
 export interface LpEvent {
-  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'typing';
+  type: 'message.new' | 'message.updated' | 'message.status' | 'support.message' | 'voicemail.new' | 'call.missed' | 'call.incoming' | 'call.answered' | 'typing';
   recipientUserId: number | null;
   recipientLinked: LinkedAccount[];
   data: Record<string, unknown>;
@@ -44,6 +44,7 @@ export type Route = [string, RegExp, Handler];
 
 const MAX_BODY = 64 * 1024;
 const MAX_MEDIA = 20 * 1024 * 1024;
+const MAX_WAV = 10 * 1024 * 1024;
 const MEDIA_TYPES = ['image/', 'video/', 'audio/', 'application/pdf', 'text/plain'];
 
 async function readJson(req: IncomingMessage): Promise<any> {
@@ -65,6 +66,26 @@ async function readJson(req: IncomingMessage): Promise<any> {
   }
 }
 
+async function readRaw(req: IncomingMessage, max: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > max) throw new HttpError(413, `Max ${max / 1024 / 1024} MB`);
+    chunks.push(c as Buffer);
+  }
+  if (!size) throw new HttpError(400, 'Empty file');
+  return Buffer.concat(chunks);
+}
+
+/** FreeSWITCH plays these files, so only accept plain PCM WAV. */
+function requirePcmWav(b: Buffer) {
+  const fmt = b.indexOf('fmt ');
+  const ok = b.length > 44 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE' && fmt > 0 && fmt + 24 <= b.length
+    && [1, 0xfffe].includes(b.readUInt16LE(fmt + 8)) && b.readUInt16LE(fmt + 22) === 16;
+  if (!ok) throw new HttpError(415, 'Use a 16-bit PCM .wav file');
+}
+
 function send(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
@@ -80,6 +101,18 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     seedSystemNumber(db, `+${p.countryCode}${p.echoNsn}`, 'Echo Test');
   }
 
+  const discard = (files: string[]) => { for (const f of files) rm(f, { force: true }).catch(() => {}); };
+  /** Voicemail audio belongs to FreeSWITCH (read-only for us in Docker), so ask it to delete the message; fall back to the file. */
+  const discardVoicemail = (e164: string, files: string[]) => {
+    for (const f of files) {
+      const uuid = /msg_([0-9a-f-]{36})\./i.exec(f)?.[1];
+      if (esl && uuid) void esl.api(`vm_delete ${sipUser(e164)}@${config.sipDomain} ${uuid}`);
+      else discard([f]);
+    }
+  };
+  const greetingPath = (e164: string) => (config.greetingDir ? join(resolve(config.greetingDir), `${e164.replace(/\D/g, '')}.wav`) : null);
+  const dropGreeting = (e164: string) => { const g = greetingPath(e164); if (g) discard([g]); };
+
   const getUser = (id: number) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
   const userNumbers = (id: number) =>
     (db.prepare('SELECT e164, is_primary, label FROM numbers WHERE user_id = ? ORDER BY is_primary DESC, created_at').all(id) as {
@@ -88,7 +121,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       flag: FLAGS[numbering.locate(n.e164)?.plan.country ?? ''] ?? '', primary: !!n.is_primary, label: n.label }));
 
   const publicUser = (u: UserRow) => ({
-    id: u.id, username: u.username, displayName: u.display_name, country: u.country, role: u.role, numbers: userNumbers(u.id),
+    id: u.id, username: u.username, displayName: u.display_name, country: u.country, role: u.role, extension: (u as any).extension ?? null, numbers: userNumbers(u.id),
   });
 
   /** STUN + short-lived TURN credentials (coturn --use-auth-secret REST scheme). */
@@ -144,6 +177,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     db.prepare('SELECT n.user_id, n.kind, n.label, u.display_name FROM numbers n LEFT JOIN users u ON u.id = n.user_id WHERE n.e164 = ?')
       .get(e164) as { user_id: number | null; kind: string; label: string | null; display_name: string | null } | undefined;
   let features: Features | undefined;
+  let esl: EslHandle | null = null;
   const emit = (ev: LpEvent) => bus.emit('event', features ? features.filterEvent(ev) : ev);
   const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
   bus.on('event', (ev: LpEvent) => {
@@ -238,6 +272,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
   const checkRich = (raw: unknown, country: string) => validateRich(raw, {
     isEmergency: (n) => numbering.resolveDial(n, country).kind === 'emergency',
+    isImage: (id) => !!db.prepare("SELECT 1 FROM media WHERE id = ? AND mime LIKE 'image/%'").get(id),
     isLocalNumber: (n) => ['internal', 'support', 'echo', 'voicemail'].includes(numbering.resolveDial(n, country).kind),
   });
 
@@ -373,6 +408,44 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       return { token: signToken(u.id, config.secret), user: publicUser(bootstrapAdmin(u)) };
     }],
 
+    ['POST', /^\/api\/account\/password$/, (ctx) => {
+      const u = requireUser(ctx);
+      const next = String(ctx.body.newPassword ?? '');
+      if (!verifyPassword(String(ctx.body.password ?? ''), u.pass_hash)) throw new HttpError(403, 'Wrong password');
+      if (next.length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
+      // Log out every other device and app token.
+      const now = Date.now();
+      db.prepare('UPDATE users SET pass_hash = ?, tokens_valid_after = ? WHERE id = ?').run(hashPassword(next), now, u.id);
+      db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM push_tokens WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM sip_accounts WHERE e164 IN (SELECT e164 FROM numbers WHERE user_id = ?)').run(u.id);
+      return { token: signToken(u.id, config.secret, now) };
+    }],
+    ['POST', /^\/api\/account\/delete$/, (ctx) => {
+      const u = requireUser(ctx);
+      if (!verifyPassword(String(ctx.body.password ?? ''), u.pass_hash)) throw new HttpError(403, 'Wrong password');
+      const files = (db.prepare('SELECT path FROM media WHERE owner_user_id = ?').all(u.id) as { path: string }[]).map((m) => m.path);
+      const mine = (db.prepare('SELECT e164 FROM numbers WHERE user_id = ?').all(u.id) as { e164: string }[]).map((n) => n.e164);
+      const voicemail: [string, string[]][] = [];
+      db.exec('BEGIN');
+      try {
+        for (const e164 of mine) {
+          voicemail.push([e164, purgeNumber(db, e164)]);
+          releaseNumber(db, e164);
+        }
+        db.prepare('DELETE FROM media WHERE owner_user_id = ?').run(u.id);
+        db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      discard(files);
+      for (const [e164, f] of voicemail) discardVoicemail(e164, f);
+      mine.forEach(dropGreeting);
+      return { deleted: true, numbersReusableAfterDays: 30 };
+    }],
+
     ['GET', /^\/api\/me$/, (ctx) => publicUser(requireUser(ctx))],
 
     ['GET', /^\/api\/numbers\/suggest$/, (ctx) => {
@@ -403,9 +476,11 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
     ['POST', /^\/api\/numbers\/release$/, (ctx) => {
       const u = requireUser(ctx);
-      const r = db.prepare(`UPDATE numbers SET user_id = NULL, is_primary = 0, released_at = ? WHERE e164 = ? AND user_id = ? AND is_primary = 0`)
-        .run(Date.now(), String(ctx.body.e164 ?? ''), u.id);
-      if (r.changes !== 1) throw new HttpError(400, 'Not your number (or it is your primary number)');
+      const e164 = String(ctx.body.e164 ?? '');
+      if (!db.prepare('SELECT 1 FROM numbers WHERE e164 = ? AND user_id = ? AND is_primary = 0').get(e164, u.id)) throw new HttpError(400, 'Not your number (or it is your primary number)');
+      releaseNumber(db, e164);
+      discardVoicemail(e164, purgeVoicemail(db, e164));
+      dropGreeting(e164);
       return { released: true, reusableAfterDays: 30 };
     }],
 
@@ -490,29 +565,31 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     }],
     ['POST', /^\/api\/voicemail\/(\d+)\/delete$/, (ctx) => {
       const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
-      const v = db.prepare(`SELECT file FROM voicemails WHERE id = ? AND to_e164 IN (${mine.map(() => '?').join(',') || "''"})`).get(Number(ctx.params[0]), ...mine) as { file: string } | undefined;
+      const v = db.prepare(`SELECT file, to_e164 FROM voicemails WHERE id = ? AND to_e164 IN (${mine.map(() => '?').join(',') || "''"})`).get(Number(ctx.params[0]), ...mine) as { file: string; to_e164: string } | undefined;
       if (!v) throw new HttpError(404, 'Voicemail not found');
       db.prepare('DELETE FROM voicemails WHERE id = ?').run(Number(ctx.params[0]));
-      if (v.file) rm(v.file, { force: true }).catch(() => {});
+      if (v.file) discardVoicemail(v.to_e164, [v.file]);
       return { deleted: true };
     }],
 
-    // SIP login for the app / desk phone / ATA. Generating new credentials logs out old devices.
+    // SIP login for the app / desk phone / ATA. Every device of a number shares it; { reset: true } makes a new one and logs out old devices.
     ['POST', /^\/api\/sip\/credentials$/, (ctx) => {
       const u = requireUser(ctx);
       const e164 = String(ctx.body.e164 ?? userNumbers(u.id)[0]?.e164 ?? '');
       if (!userNumbers(u.id).some((n) => n.e164 === e164)) throw new HttpError(403, 'Not your number');
       const username = sipUser(e164);
-      const password = newSipPassword();
-      const vmPin = String(randomInt(1000, 10000));
-      db.prepare(`INSERT INTO sip_accounts (e164, a1_hash, vm_pin, updated_at) VALUES (?, ?, ?, ?)
-                  ON CONFLICT(e164) DO UPDATE SET a1_hash = excluded.a1_hash, vm_pin = excluded.vm_pin, updated_at = excluded.updated_at`)
-        .run(e164, a1Hash(username, config.sipDomain, password), vmPin, Date.now());
+      const old = db.prepare('SELECT salt, vm_pin FROM sip_accounts WHERE e164 = ?').get(e164) as { salt: string | null; vm_pin: string } | undefined;
+      const salt = (!ctx.body.reset && old?.salt) || newSipSalt();
+      const password = sipPassword(config.secret, e164, salt);
+      const vmPin = (!ctx.body.reset && old?.vm_pin) || String(randomInt(1000, 10000));
+      db.prepare(`INSERT INTO sip_accounts (e164, a1_hash, vm_pin, updated_at, salt) VALUES (?, ?, ?, ?, ?)
+                  ON CONFLICT(e164) DO UPDATE SET a1_hash = excluded.a1_hash, vm_pin = excluded.vm_pin, updated_at = excluded.updated_at, salt = excluded.salt`)
+        .run(e164, a1Hash(username, config.sipDomain, password), vmPin, Date.now(), salt);
       return {
         username, password, domain: config.sipDomain, wssUrl: config.sipWssUrl, voicemailPin: vmPin,
         uri: `sip:${username}@${config.sipDomain}`,
         iceServers: iceServersFor(username),
-        note: 'Save this password now: it is shown only once. Use the same login on all your devices.',
+        note: 'Use the same login on all your devices. Reset it if a device is lost.',
       };
     }],
 
@@ -676,18 +753,47 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
                             ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL WHERE numbers.user_id IS NULL`)
         .run(e164, target.id, Date.now());
       if (r.changes !== 1) throw new HttpError(409, 'Number already owned');
+      discardVoicemail(e164, purgeNumber(db, e164));
+      dropGreeting(e164);
       return { assigned: e164, to: target.username };
     }],
     ['POST', /^\/api\/admin\/number\/revoke$/, (ctx) => {
       requireAdmin(ctx);
-      const r = db.prepare("UPDATE numbers SET user_id = NULL, is_primary = 0, kind = 'user', released_at = ? WHERE e164 = ? AND kind IN ('user', 'reserved')")
-        .run(Date.now(), String(ctx.body.e164 ?? ''));
-      if (r.changes !== 1) throw new HttpError(404, 'Number not found (system lines cannot be revoked)');
+      const e164 = String(ctx.body.e164 ?? '');
+      if (!db.prepare("SELECT 1 FROM numbers WHERE e164 = ? AND kind IN ('user', 'reserved', 'server')").get(e164)) throw new HttpError(404, 'Number not found (system lines cannot be revoked)');
+      releaseNumber(db, e164);
+      discardVoicemail(e164, purgeVoicemail(db, e164));
+      dropGreeting(e164);
       return { revoked: String(ctx.body.e164) };
     }],
     ['GET', /^\/api\/admin\/blocked-attempts$/, (ctx) => {
       requireAdmin(ctx);
       return { attempts: db.prepare('SELECT * FROM blocked_attempts ORDER BY day DESC, count DESC LIMIT 200').all() };
+    }],
+    ['GET', /^\/api\/admin\/users$/, (ctx) => {
+      requireAdmin(ctx);
+      const q = `%${String(ctx.url.searchParams.get('q') ?? '').replace(/[%_]/g, '')}%`;
+      return { users: (db.prepare('SELECT * FROM users WHERE username LIKE ? OR display_name LIKE ? ORDER BY username LIMIT 100').all(q, q) as unknown as UserRow[]).map(publicUser) };
+    }],
+    ['GET', /^\/api\/admin\/hold-music$/, async (ctx) => {
+      requireAdmin(ctx);
+      if (!config.mohDir) return { enabled: false, tracks: [] };
+      return { enabled: true, tracks: (await readdir(config.mohDir).catch(() => [] as string[])).filter((f) => f.endsWith('.wav')) };
+    }],
+    ['POST', /^\/api\/admin\/hold-music\/delete$/, async (ctx) => {
+      requireAdmin(ctx);
+      const name = String(ctx.body.name ?? '');
+      if (!config.mohDir || !/^custom-[\w-]+\.wav$/.test(name)) throw new HttpError(400, 'Only uploaded tracks can be deleted');
+      await rm(join(config.mohDir, name), { force: true });
+      return { deleted: name };
+    }],
+    ['GET', /^\/api\/voicemail\/greeting$/, (ctx) => {
+      const g = greetingPath(userNumbers(requireUser(ctx).id)[0]?.e164 ?? '');
+      return { enabled: !!g, custom: !!g && existsSync(g) };
+    }],
+    ['POST', /^\/api\/voicemail\/greeting\/delete$/, async (ctx) => {
+      for (const n of userNumbers(requireUser(ctx).id)) { const g = greetingPath(n.e164); if (g) await rm(g, { force: true }); }
+      return { ok: true };
     }],
     ['GET', /^\/api\/admin\/usage$/, (ctx) => {
       requireAdmin(ctx);
@@ -700,7 +806,6 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     sendMessage, sendGroupMessage, pickFrom, groupMembers, assignRandom, taken,
   });
   routes.push(...(features.routes as Route[]));
-  let esl: EslHandle | null = null;
   const integrations = createIntegrations({
     db, config, numbering, requireUser, userNumbers, ownerOf, settingsFor: features.settingsFor,
     onEvent: (fn) => bus.on('event', fn), esl: () => esl,
@@ -709,9 +814,28 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const scheduler = setInterval(() => features!.processScheduled(), 15_000);
   scheduler.unref();
 
+  /** Calls ringing right now (callee -> caller channel), so a woken phone can pull the call to itself. */
+  const UUID = /^[0-9a-f-]{36}$/i;
+  const ringing = new Map<string, { uuid: string; at: number }>();
+  const picked = new Set<string>();
+  routes.push(['POST', /^\/api\/calls\/pickup$/, async (ctx) => {
+    const u = requireUser(ctx);
+    if (!esl) throw new HttpError(503, 'Calling server not connected');
+    for (const n of userNumbers(u.id)) {
+      const c = ringing.get(n.e164);
+      if (!c || Date.now() - c.at > 90_000) continue;
+      ringing.delete(n.e164);
+      picked.add(c.uuid);
+      const r = await esl.api(`uuid_transfer ${c.uuid} ${sipUser(n.e164)} XML localphone`);
+      if (r.startsWith('+OK')) return { ok: true };
+      picked.delete(c.uuid);
+    }
+    throw new HttpError(410, 'That call has already ended');
+  }]);
+
   // ---- FreeSWITCH (mod_xml_curl) ----
   const logCall = (from: string, to: string, result: string) =>
-    db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result);
+    Number(db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result).lastInsertRowid);
   const fsXml = (p: URLSearchParams): string => {
     const section = p.get('section');
     if (section === 'dialplan') {
@@ -729,9 +853,15 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
           const o = ownerOf(callee);
           return !!o?.user_id && !!db.prepare('SELECT 1 FROM contacts WHERE user_id = ? AND e164 = ? AND favorite = 1').get(o.user_id, caller);
         },
-        onRing: (callee, caller) => {
+        canWake: (e164) => {
+          const o = ownerOf(e164);
+          return push.enabled && !!o?.user_id && !!db.prepare('SELECT 1 FROM push_tokens WHERE user_id = ?').get(o.user_id);
+        },
+        pickedUp: (uuid) => picked.delete(uuid),
+        onRing: (callee, caller, uuid) => {
           const o = ownerOf(callee);
           if (!o?.user_id) return;
+          if (UUID.test(uuid)) ringing.set(callee, { uuid, at: Date.now() });
           const name = caller ? ownerOf(caller)?.display_name ?? null : null;
           emit({ type: 'call.incoming', recipientUserId: o.user_id, recipientLinked: [],
             data: { from: caller ?? '', fromDisplay: caller ? numbering.display(caller) : 'Unknown', fromName: name ?? '', to: callee, createdAt: Date.now() } });
@@ -748,6 +878,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         },
         logBlocked: (c) => logBlocked(db, c),
         logCall,
+        greetingOf: (e164) => { const g = greetingPath(e164); return g && existsSync(g) ? g : null; },
+        extensionTarget: (ext) => (db.prepare('SELECT n.e164 FROM users u JOIN numbers n ON n.user_id = u.id WHERE u.extension = ? ORDER BY n.is_primary DESC LIMIT 1').get(ext) as { e164: string } | undefined)?.e164 ?? null,
         supportTargets: () => (db.prepare(
           `SELECT n.e164 FROM users u JOIN numbers n ON n.user_id = u.id AND n.is_primary = 1 JOIN sip_accounts s ON s.e164 = n.e164
            WHERE u.role IN ('staff', 'admin')`).all() as { e164: string }[]).map((r) => r.e164),
@@ -770,12 +902,26 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const limiter = new RateLimiter();
   const rateRule = (path: string, method: string): { name: string; perMinute: number; by: 'ip' | 'user' } | null => {
     if (method !== 'POST') return null;
-    if (path === '/api/register' || path === '/api/login') return { name: 'auth', perMinute: config.authPerMinute ?? 10, by: 'ip' };
+    if (path === '/api/register' || path === '/api/login' || path.startsWith('/api/account/')) return { name: 'auth', perMinute: config.authPerMinute ?? 10, by: 'ip' };
     if (path === '/api/bridge/register') return { name: 'auth', perMinute: 10, by: 'user' };
     if (path === '/api/messages' || path === '/api/bridge/messages') return { name: 'msg', perMinute: 30, by: 'user' };
     if (path.endsWith('/dial/check')) return { name: 'dial', perMinute: 60, by: 'user' };
     if (path === '/api/link/code' || path === '/api/bridge/link' || path === '/api/sip/credentials') return { name: 'link', perMinute: 5, by: 'user' };
     return null;
+  };
+
+  const proxies = new Set(config.trustedProxies ?? []);
+  /** Real client IP. X-Forwarded-For is only believed from our own proxy (its last entry is the peer the proxy saw). */
+  const clientIp = (req: IncomingMessage) => {
+    const peer = (req.socket.remoteAddress ?? '?').replace(/^::ffff:/, '');
+    if (!proxies.has(peer)) return peer;
+    return String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim() || peer;
+  };
+  /** Login token -> user id, unless the password was changed (or the account deleted) since. */
+  const userFromLogin = (token: string) => {
+    const t = verifyToken(token, config.secret);
+    const u = t && (db.prepare('SELECT tokens_valid_after v FROM users WHERE id = ?').get(t.uid) as { v: number } | undefined);
+    return t && u && t.iat >= u.v ? t.uid : null;
   };
 
   const serviceKeyBuf = Buffer.from(config.serviceKey);
@@ -809,7 +955,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const auth = req.headers.authorization;
       const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('token');
-      const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : verifyToken(bearer, config.secret)) : null;
+      const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : userFromLogin(bearer)) : null;
       // Web client (static files from server/web)
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/app.js')) {
         const file = url.pathname === '/' ? 'index.html' : 'app.js';
@@ -822,7 +968,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         return res.end(body);
       }
       if (url.pathname === '/oauth/authorize') {
-        if (!limiter.take(`oauth:${req.socket.remoteAddress}`, 10)) throw new HttpError(429, 'Too many attempts');
+        if (!limiter.take(`oauth:${clientIp(req)}`, 10)) throw new HttpError(429, 'Too many attempts');
         const body = req.method === 'POST' ? await readJson(req) : null;
         if (await integrations.handleRaw(req.method ?? 'GET', url, body, res)) return;
       }
@@ -862,22 +1008,38 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
         if (!limiter.take(`media:${ownerId}`, 20)) throw new HttpError(429, 'Too many uploads, slow down');
         const mime = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
         if (!MEDIA_TYPES.some((t) => (t.endsWith('/') ? mime.startsWith(t) : mime === t))) throw new HttpError(415, 'Only images, video, audio, PDF and text files');
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const c of req) {
-          size += (c as Buffer).length;
-          if (size > MAX_MEDIA) throw new HttpError(413, `Max ${MAX_MEDIA / 1024 / 1024} MB`);
-          chunks.push(c as Buffer);
-        }
-        if (!size) throw new HttpError(400, 'Empty file');
+        const data = await readRaw(req, MAX_MEDIA);
+        const size = data.length;
         const id = randomBytes(16).toString('hex');
         const name = (url.searchParams.get('name') ?? 'file').replace(/[^\w.\- ]/g, '_').slice(0, 100);
         await mkdir(config.mediaDir, { recursive: true });
         const path = join(config.mediaDir, id);
-        await writeFile(path, Buffer.concat(chunks));
+        await writeFile(path, data);
         db.prepare('INSERT INTO media (id, owner_user_id, mime, size, name, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, ownerId, mime, size, name, path, Date.now());
         return send(res, 200, { id, mime, size, name });
       }
+      // ---- WAV uploads FreeSWITCH plays: my voicemail greeting, admin hold music ----
+      if (req.method === 'POST' && (url.pathname === '/api/voicemail/greeting' || url.pathname === '/api/admin/hold-music')) {
+        const u = userId !== null ? getUser(userId) : undefined;
+        if (!u) throw new HttpError(401, 'Login required');
+        const music = url.pathname.endsWith('hold-music');
+        if (music && u.role !== 'admin') throw new HttpError(403, 'Admins only');
+        const dir = music ? config.mohDir : config.greetingDir;
+        if (!dir) throw new HttpError(503, music ? 'Set LOCALPHONE_MOH_DIR on the server first' : 'Custom greetings are not enabled on this server');
+        if (!limiter.take(`media:${u.id}`, 20)) throw new HttpError(429, 'Too many uploads, slow down');
+        const wav = await readRaw(req, MAX_WAV);
+        requirePcmWav(wav);
+        await mkdir(dir, { recursive: true });
+        if (music) {
+          const name = `custom-${(url.searchParams.get('name') ?? 'track').replace(/\.wav$/i, '').replace(/[^\w-]/g, '_').slice(0, 40) || 'track'}.wav`;
+          await writeFile(join(dir, name), wav);
+          void esl?.api('local_stream reload moh');
+          return send(res, 200, { name });
+        }
+        for (const n of userNumbers(u.id)) await writeFile(greetingPath(n.e164)!, wav);
+        return send(res, 200, { custom: true });
+      }
+
       const mediaGet = req.method === 'GET' ? /^\/api\/media\/([a-f0-9]{32})$/.exec(url.pathname) : null;
       if (mediaGet) {
         if (userId === null && !service) throw new HttpError(401, 'Login required');
@@ -905,8 +1067,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const body = await readJson(req);
       const limit = rateRule(url.pathname, req.method ?? '');
       if (limit) {
-        const who = limit.by === 'ip' ? req.socket.remoteAddress ?? '?'
-          : service ? `svc:${body?.platform}:${body?.platformUserId}` : `u:${userId ?? req.socket.remoteAddress}`;
+        const who = limit.by === 'ip' ? clientIp(req)
+          : service ? `svc:${body?.platform}:${body?.platformUserId}` : `u:${userId ?? clientIp(req)}`;
         if (!limiter.take(`${limit.name}:${who}`, limit.perMinute)) throw new HttpError(429, 'Slow down - too many requests. Try again in a minute.');
       }
       const out = await route[2]({ req, url, params: (match as RegExpExecArray | null)?.slice(1) ?? [], body, userId, service });
@@ -928,6 +1090,8 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const r = db.prepare('INSERT INTO voicemails (from_e164, to_e164, file, duration_s, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(from, to, ev['VM-File-Path'] ?? '', Number(ev['VM-Message-Len'] ?? 0), Date.now());
       const id = Number(r.lastInsertRowid);
+      db.prepare(`UPDATE call_logs SET result = 'voicemail' WHERE id = (SELECT id FROM call_logs WHERE from_e164 = ? AND to_e164 = ? AND answered_at IS NULL
+                  AND started_at > ? ORDER BY id DESC LIMIT 1)`).run(from, to, Date.now() - 3600_000);
       const data = { id, from, fromDisplay: numbering.display(from), to, toDisplay: numbering.display(to), durationS: Number(ev['VM-Message-Len'] ?? 0), createdAt: Date.now() };
       const owner = ownerOf(to);
       const notify = (transcript: string | null) => {
@@ -944,6 +1108,23 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (config.whisperCmd && file) void transcribe(config.whisperCmd, file).then(notify);
       else notify(null);
       return;
+    }
+    const callee = ev['variable_lp_to'];
+    if (callee && (ev['Event-Name'] === 'CHANNEL_BRIDGE' || ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE') && ringing.get(callee)?.uuid === ev['Unique-ID']) {
+      ringing.delete(callee);
+      const o = ownerOf(callee);
+      if (ev['Event-Name'] === 'CHANNEL_BRIDGE' && o?.user_id) emit({ type: 'call.answered', recipientUserId: o.user_id, recipientLinked: [], data: { from: ev['variable_lp_from'] ?? '', to: callee } });
+    }
+    const logId = Number(ev['variable_lp_log_id']);
+    if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && logId) {
+      const now = Date.now();
+      if (ev['variable_last_bridge_to']) {
+        const secs = Math.max(0, Number(ev['variable_billsec']) || 0);
+        db.prepare("UPDATE call_logs SET result = 'answered', answered_at = ?, ended_at = ?, duration_s = ? WHERE id = ?").run(now - secs * 1000, now, secs, logId);
+      } else {
+        const busy = ev['variable_originate_disposition'] === 'USER_BUSY';
+        db.prepare("UPDATE call_logs SET ended_at = ?, result = CASE WHEN result = 'dialed' THEN ? ELSE result END WHERE id = ?").run(now, busy ? 'busy' : 'missed', logId);
+      }
     }
     if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && ev['variable_lp_to'] && !ev['variable_last_bridge_to']) {
       // Caller side of a call that never connected = missed call for the callee.

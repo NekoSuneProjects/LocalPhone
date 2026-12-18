@@ -204,7 +204,7 @@ export function createFeatures(h: Helpers) {
           const outgoing = mine.includes(c.from_e164);
           const other = outgoing ? c.to_e164 : c.from_e164;
           return { id: c.id, direction: outgoing ? 'out' : 'in', number: other, display: numbering.display(other), name: h.ownerOf(other)?.display_name ?? null,
-            result: c.result, startedAt: c.started_at, flag: flagOf(other) };
+            result: c.result, startedAt: c.started_at, durationS: c.duration_s ?? null, flag: flagOf(other) };
         }),
       };
     }],
@@ -239,7 +239,7 @@ export function createFeatures(h: Helpers) {
       const u = h.requireUser(ctx);
       const { m, mine } = messageParticipant(u, Number(ctx.params[0]));
       if (!mine.includes(m.from_e164)) throw new HttpError(403, 'You can only delete your own messages');
-      db.prepare("UPDATE messages SET body = '', media = NULL, deleted_at = ? WHERE id = ?").run(Date.now(), m.id);
+      db.prepare("UPDATE messages SET body = '', media = NULL, rich = NULL, reactions = NULL, deleted_at = ? WHERE id = ?").run(Date.now(), m.id);
       notifyUpdate(m, mine);
       return { ok: true };
     }],
@@ -316,6 +316,28 @@ export function createFeatures(h: Helpers) {
     ['POST', /^\/api\/messages\/scheduled\/(\d+)\/cancel$/, (ctx) => ({
       cancelled: db.prepare('DELETE FROM scheduled_messages WHERE id = ? AND user_id = ? AND sent_at IS NULL').run(Number(ctx.params[0]), h.requireUser(ctx).id).changes === 1,
     })],
+
+    // ----- admin: staff extensions (dial them in the support menu) -----
+    ['POST', /^\/api\/admin\/extension$/, (ctx) => {
+      h.requireAdmin(ctx);
+      const ext = ctx.body.extension === null || ctx.body.extension === '' ? null : String(ctx.body.extension ?? '');
+      // 4-9 first: 1, 2 and 3 are menu choices.
+      if (ext !== null && (!/^[4-9]\d{1,3}$/.test(ext) || numbering.emergency.check(ext).blocked)) throw new HttpError(400, 'Extension: 2-4 digits starting with 4-9, and not an emergency number');
+      const t = db.prepare('SELECT id FROM users WHERE username = ?').get(String(ctx.body.username ?? '')) as { id: number } | undefined;
+      if (!t) throw new HttpError(404, 'User not found');
+      if (ext && db.prepare('SELECT 1 FROM users WHERE extension = ? AND id <> ?').get(ext, t.id)) throw new HttpError(409, 'Extension already used');
+      db.prepare('UPDATE users SET extension = ? WHERE id = ?').run(ext, t.id);
+      return { extension: ext };
+    }],
+
+    // ----- voicemail list for bots -----
+    ['POST', /^\/api\/bridge\/voicemail$/, (ctx) => {
+      h.requireService(ctx);
+      const mine = mineOf(h.requireLinked(h.platformArgs(ctx.body)));
+      const rows = db.prepare(`SELECT id, from_e164, duration_s, transcript, created_at, heard_at FROM voicemails WHERE to_e164 IN (${ph(mine)}) ORDER BY created_at DESC LIMIT 10`).all(...mine) as any[];
+      const unheard = (db.prepare(`SELECT COUNT(*) n FROM voicemails WHERE to_e164 IN (${ph(mine)}) AND heard_at IS NULL`).get(...mine) as { n: number }).n;
+      return { unheard, voicemails: rows.map((v) => ({ ...v, fromDisplay: numbering.display(v.from_e164) })) };
+    }],
 
     // ----- reports (spam/abuse) -----
     ['POST', /^\/api\/reports$/, (ctx) => {

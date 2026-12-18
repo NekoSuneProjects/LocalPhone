@@ -40,6 +40,14 @@ export interface Config {
   oauthRedirects: string[];
   /** TURN servers for app calls behind NAT, e.g. turn:phone.example.org:3478 (comma separated). */
   turnUrls: string[];
+  /** Reverse proxies whose X-Forwarded-For is trusted (Caddy on this machine by default). */
+  trustedProxies?: string[];
+  /** Allow user webhooks to private/LAN addresses (e.g. Home Assistant at home). Off = public addresses only. */
+  webhookAllowPrivate?: boolean;
+  /** Folder for custom voicemail greetings. FreeSWITCH must see the same path. Empty = off. */
+  greetingDir?: string;
+  /** FreeSWITCH hold-music folder (8 kHz "moh" stream). Empty = uploads off. */
+  mohDir?: string;
   /** coturn static-auth-secret (REST API credentials). */
   turnSecret: string;
 }
@@ -78,6 +86,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     fcmBase: env.LOCALPHONE_FCM_BASE ?? 'https://fcm.googleapis.com',
     oauthRedirects: list(env.LOCALPHONE_OAUTH_REDIRECTS, ''),
     turnUrls: list(env.LOCALPHONE_TURN_URLS, ''),
+    trustedProxies: list(env.LOCALPHONE_TRUSTED_PROXIES, '127.0.0.1,::1'),
+    webhookAllowPrivate: env.LOCALPHONE_WEBHOOK_ALLOW_PRIVATE === '1',
+    greetingDir: env.LOCALPHONE_GREETING_DIR ?? '',
+    mohDir: env.LOCALPHONE_MOH_DIR ?? '',
     turnSecret: env.LOCALPHONE_TURN_SECRET ?? '',
   };
 }

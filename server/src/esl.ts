@@ -72,7 +72,7 @@ export function startEsl(opts: EslOptions): EslHandle {
       if (type === 'api/response') pending.shift()?.(body);
       else if (type === 'auth/request') s.write(`auth ${opts.password}\n\n`);
       else if (type === 'command/reply' && h['Reply-Text']?.startsWith('+OK accepted')) {
-        s.write('event plain CHANNEL_HANGUP_COMPLETE CUSTOM vm::maintenance\n\n');
+        s.write('event plain CHANNEL_HANGUP_COMPLETE CHANNEL_BRIDGE CUSTOM vm::maintenance\n\n');
         ready = true;
         console.log('[esl] connected to FreeSWITCH');
       } else if (type === 'command/reply' && h['Reply-Text']?.startsWith('-ERR')) {

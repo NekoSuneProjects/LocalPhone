@@ -1,0 +1,181 @@
+// Account lifecycle, recycled numbers, proxy-aware rate limits, call outcomes, greetings, carousels, extensions.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../src/app.ts';
+import { openDb } from '../src/db.ts';
+import { isPublicHost } from '../src/integrations.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'lprel-'));
+const db = openDb(':memory:');
+const app = createApp({ port: 0, dbPath: ':memory:', secret: 's', countries: ['US'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3, serviceKey: 'svc',
+  sipDomain: 'lp.test', sipWssUrl: 'w', eslHost: '', eslPort: 0, eslPassword: '', adminUsers: ['boss'], botSip: '', botIps: [], whisperCmd: '', mediaDir: dir,
+  authPerMinute: 6, usAreaCodePool: [], fcmServiceAccount: '', fcmBase: '', oauthRedirects: [], turnUrls: [], turnSecret: '',
+  trustedProxies: ['127.0.0.1'], greetingDir: join(dir, 'greet'), mohDir: join(dir, 'moh') }, db);
+let base = '';
+before(() => new Promise<void>((r) => app.server.listen(0, '127.0.0.1', () => { base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`; r(); })));
+after(() => { app.server.closeAllConnections(); app.server.close(); });
+
+let ip = 0;
+const call = async (method: string, path: string, body?: unknown, token?: string, from = `10.1.0.${++ip}`) => {
+  const r = await fetch(base + path, {
+    method, headers: { 'content-type': 'application/json', 'x-forwarded-for': from, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status, data: (await r.json()) as any };
+};
+const reg = async (username: string) => {
+  const r = await call('POST', '/api/register', { username, password: 'password123' });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  return { token: r.data.token as string, num: r.data.user.numbers[0].e164 as string };
+};
+const fs = async (fields: Record<string, string>) => (await fetch(base + '/api/fs/xml', {
+  method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-service-key': 'svc' }, body: new URLSearchParams(fields).toString(),
+})).text();
+const wav = () => {
+  const b = Buffer.alloc(44 + 320);
+  b.write('RIFF', 0); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(320, 40);
+  return b;
+};
+const upload = (path: string, token: string, body: Buffer) =>
+  fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'audio/wav' }, body });
+
+test('login limit is per client behind the proxy, and the client cannot fake its address', async () => {
+  const tryLogin = (xff: string) => call('POST', '/api/login', { username: 'nobody', password: 'x' }, undefined, xff);
+  for (let i = 0; i < 6; i++) assert.equal((await tryLogin('9.9.9.9')).status, 401);
+  assert.equal((await tryLogin('9.9.9.9')).status, 429);
+  assert.equal((await tryLogin('1.2.3.4, 9.9.9.9')).status, 429); // forged first entry ignored
+  assert.equal((await tryLogin('8.8.8.8')).status, 401);
+});
+
+test('a recycled number never exposes the previous owner', async () => {
+  const a = await reg('olduser');
+  const b = await reg('friend1');
+  await call('POST', '/api/messages', { to: a.num, body: 'private secret' }, b.token);
+  const old = await call('POST', '/api/sip/credentials', {}, a.token);
+  app.handleFsEvent({ 'Event-Subclass': 'vm::maintenance', 'VM-Action': 'leave-message', 'VM-User': a.num.slice(1), 'VM-Caller-ID-Number': b.num.slice(1), 'VM-Message-Len': '3' });
+
+  assert.equal((await call('POST', '/api/account/delete', { password: 'wrong' }, a.token)).status, 403);
+  assert.equal((await call('POST', '/api/account/delete', { password: 'password123' }, a.token)).status, 200);
+  assert.equal((await call('GET', '/api/me', undefined, a.token)).status, 401);
+  assert.ok((await fs({ section: 'directory', user: a.num.slice(1) })).includes('not found'));
+  assert.equal((db.prepare('SELECT COUNT(*) n FROM voicemails').get() as any).n, 0);
+
+  // 31 days later someone else claims it
+  db.prepare('UPDATE numbers SET released_at = ? WHERE e164 = ?').run(Date.now() - 31 * 86400_000, a.num);
+  const c = await reg('newuser');
+  if (c.num !== a.num) assert.equal((await call('POST', '/api/numbers/claim', { e164: a.num }, c.token)).status, 200);
+  assert.equal((await call('GET', '/api/messages', undefined, c.token)).data.messages.length, 0);
+  const fresh = await call('POST', '/api/sip/credentials', { e164: a.num }, c.token);
+  assert.notEqual(fresh.data.password, old.data.password);
+});
+
+test('releasing an extra number cuts off its SIP login, and reuse purges its texts', async () => {
+  const a = await reg('rel1');
+  const b = await reg('rel2');
+  const extra = (await call('POST', '/api/numbers/generate', {}, a.token)).data.e164;
+  await call('POST', '/api/sip/credentials', { e164: extra }, a.token);
+  await call('POST', '/api/messages', { to: extra, body: 'old text' }, b.token);
+  assert.equal((await call('POST', '/api/numbers/release', { e164: extra }, a.token)).status, 200);
+  assert.equal((db.prepare('SELECT COUNT(*) n FROM sip_accounts WHERE e164 = ?').get(extra) as any).n, 0);
+  db.prepare('UPDATE numbers SET released_at = 1 WHERE e164 = ?').run(extra);
+  assert.equal((await call('POST', '/api/numbers/claim', { e164: extra }, b.token)).status, 200);
+  assert.equal((await call('GET', `/api/messages?with=${encodeURIComponent(extra)}`, undefined, b.token)).data.messages.length, 0);
+});
+
+test('changing the password logs out old tokens; SIP login is shared by devices until reset', async () => {
+  const a = await reg('pwuser');
+  const s1 = await call('POST', '/api/sip/credentials', {}, a.token);
+  const s2 = await call('POST', '/api/sip/credentials', {}, a.token);
+  assert.equal(s1.data.password, s2.data.password);
+  assert.equal(s1.data.voicemailPin, s2.data.voicemailPin);
+  const s3 = await call('POST', '/api/sip/credentials', { reset: true }, a.token);
+  assert.notEqual(s3.data.password, s1.data.password);
+  await new Promise((r) => setTimeout(r, 5));
+  const p = await call('POST', '/api/account/password', { password: 'password123', newPassword: 'newpassword1' }, a.token);
+  assert.equal(p.status, 200);
+  assert.equal((await call('GET', '/api/me', undefined, a.token)).status, 401);
+  assert.equal((await call('GET', '/api/me', undefined, p.data.token)).status, 200);
+  assert.equal((await call('POST', '/api/login', { username: 'pwuser', password: 'newpassword1' })).status, 200);
+});
+
+test('call history records answered / missed / voicemail and duration', async () => {
+  const a = await reg('cl_a');
+  const b = await reg('cl_b');
+  const dial = async () => /lp_log_id=(\d+)/.exec(await fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1) }))![1]!;
+  const hang = (id: string, extra: Record<string, string> = {}) =>
+    app.handleFsEvent({ 'Event-Name': 'CHANNEL_HANGUP_COMPLETE', variable_lp_log_id: id, variable_lp_to: b.num, variable_lp_from: a.num, ...extra });
+  hang(await dial(), { variable_last_bridge_to: 'x', variable_billsec: '42' });
+  hang(await dial());
+  const v = await dial();
+  app.handleFsEvent({ 'Event-Subclass': 'vm::maintenance', 'VM-Action': 'leave-message', 'VM-User': b.num.slice(1), 'VM-Caller-ID-Number': a.num.slice(1), 'VM-Message-Len': '3' });
+  hang(v);
+  const calls = (await call('GET', '/api/calls', undefined, b.token)).data.calls.sort((x: any, y: any) => x.id - y.id);
+  assert.deepEqual(calls.map((c: any) => c.result), ['answered', 'missed', 'voicemail']);
+  assert.equal(calls[0].durationS, 42);
+  assert.equal((await call('GET', '/api/summary', undefined, b.token)).data.missedCalls24h, 2);
+});
+
+test('a phone woken by push pulls the ringing call to itself', async () => {
+  const a = await reg('wake_a');
+  const b = await reg('wake_b');
+  const sent: string[] = [];
+  app.setEsl({ stop() {}, api: async (c) => { sent.push(c); return '+OK'; } });
+  const uuid = '11111111-2222-3333-4444-555555555555';
+  const dial = (extra = {}) => fs({ section: 'dialplan', 'Unique-ID': uuid, 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1), ...extra });
+  const log = /lp_log_id=(\d+)/.exec(await dial())![1]!;
+  assert.equal((await call('POST', '/api/calls/pickup', {}, a.token)).status, 410); // only the person being called
+  assert.equal((await call('POST', '/api/calls/pickup', {}, b.token)).status, 200);
+  assert.deepEqual(sent, [`uuid_transfer ${uuid} ${b.num.slice(1)} XML localphone`]);
+  assert.ok((await dial({ variable_lp_log_id: log })).includes(`lp_log_id=${log}"`)); // same history entry
+  assert.equal((await call('POST', '/api/calls/pickup', {}, b.token)).status, 410);
+});
+
+test('voicemail greeting and hold music uploads', async () => {
+  const a = await reg('greet');
+  const boss = await reg('boss');
+  assert.equal((await upload('/api/voicemail/greeting', a.token, Buffer.from('not a wav'))).status, 415);
+  assert.equal((await upload('/api/voicemail/greeting', a.token, wav())).status, 200);
+  const x = await fs({ section: 'dialplan', 'Caller-Destination-Number': a.num.slice(1) });
+  assert.ok(x.includes('skip_greeting=true') && x.includes(`${a.num.slice(1)}.wav`), x);
+  await call('POST', '/api/voicemail/greeting/delete', {}, a.token);
+  assert.ok(!(await fs({ section: 'dialplan', 'Caller-Destination-Number': a.num.slice(1) })).includes('skip_greeting'));
+
+  assert.equal((await upload('/api/admin/hold-music', a.token, wav())).status, 403);
+  assert.equal((await upload('/api/admin/hold-music?name=../../evil.wav', boss.token, wav())).status, 200);
+  const t = (await call('GET', '/api/admin/hold-music', undefined, boss.token)).data.tracks;
+  assert.equal(t.length, 1);
+  assert.match(t[0], /^custom-[\w-]+\.wav$/);
+  assert.equal((await call('POST', '/api/admin/hold-music/delete', { name: t[0] }, boss.token)).status, 200);
+});
+
+test('carousels, deleted rich content, staff extensions, private webhooks', async () => {
+  const a = await reg('car_a');
+  const b = await reg('car_b');
+  const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
+  const card = (title: string) => ({ title, actions: [{ type: 'reply', label: 'Pick', value: title }] });
+  const sendRich = (rich: unknown) => call('POST', '/api/messages', { to: b.num, body: '', rich }, a.token);
+  assert.equal((await sendRich({ carousel: [card('one')] })).status, 400);
+  assert.equal((await sendRich({ carousel: [card('one'), { title: 'x', actions: [{ type: 'call', label: 'x', value: '999' }] }] })).status, 403);
+  assert.equal((await sendRich({ card: { title: 'x', mediaId: 'nope' } })).status, 400);
+  const m = await sendRich({ carousel: [card('one'), card('two')] });
+  assert.equal(m.data.rich.carousel.length, 2);
+  await call('POST', `/api/messages/${m.data.id}/delete`, {}, a.token);
+  assert.equal((await call('GET', `/api/messages?with=${encodeURIComponent(a.num)}`, undefined, b.token)).data.messages[0].rich, null);
+
+  const ext = (username: string, extension: string, token = boss) => call('POST', '/api/admin/extension', { username, extension }, token);
+  assert.equal((await ext('car_a', '42', a.token)).status, 403);
+  for (const bad of ['911', '12', '999']) assert.equal((await ext('car_a', bad)).status, 400);
+  assert.equal((await ext('car_a', '42')).status, 200);
+  assert.equal((await ext('car_b', '42')).status, 409);
+  assert.ok((await fs({ section: 'dialplan', 'Caller-Destination-Number': 'lp-support-42' })).includes(`transfer" data="${a.num.slice(1)} XML`));
+  assert.ok((await fs({ section: 'dialplan', 'Caller-Destination-Number': 'lp-support-43' })).includes('lp-support-noext'));
+  assert.ok((await call('GET', '/api/admin/users?q=car', undefined, boss)).data.users.length >= 2);
+
+  for (const h of ['127.0.0.1', '10.0.0.1', '192.168.1.5', '169.254.169.254', '[::1]', '[::ffff:127.0.0.1]', 'localhost']) assert.equal(await isPublicHost(h), false, h);
+  assert.equal(await isPublicHost('93.184.216.34'), true);
+});

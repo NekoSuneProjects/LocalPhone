@@ -3,7 +3,9 @@ import {
   ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, GatewayIntentBits,
   MessageFlags, ModalBuilder, Partials, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
-import type { ChatInputCommandInteraction, Interaction, GuildMember } from 'discord.js';
+import type { ChatInputCommandInteraction, Interaction, GuildMember, TextChannel } from 'discord.js';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { Adapter, Bridge } from '../core/bridge.ts';
 import type { LpEvent } from '../core/api.ts';
 import { HELP, NOT_REAL_PHONE, mapUrl } from '../core/commands.ts';
@@ -24,6 +26,8 @@ export interface DiscordConfig {
   supportRoleId?: string;
   /** Only members with this role may /call out (empty = everyone). */
   callRoleId?: string;
+  /** JSON file that remembers which Discord thread shows which group chat. */
+  threadsFile?: string;
   /** Enables voice calls (bot acts as a SIP phone for FreeSWITCH). */
   sip?: SipConfig;
 }
@@ -47,11 +51,14 @@ const commands = [
       .addStringOption((o) => o.setName('name').setDescription('Group name').setRequired(true).setMaxLength(64))
       .addStringOption((o) => o.setName('members').setDescription('Numbers, separated by commas').setRequired(true)))
     .addSubcommand((s) => s.setName('list').setDescription('Your group chats'))
+    .addSubcommand((s) => s.setName('thread').setDescription('Show a group chat in a private Discord thread here (run again in DMs to undo)')
+      .addIntegerOption((o) => o.setName('id').setDescription('Group id (see /group list)').setRequired(true)))
     .addSubcommand((s) => s.setName('text').setDescription('Send to a group')
       .addIntegerOption((o) => o.setName('id').setDescription('Group id (see /group list)').setRequired(true))
       .addStringOption((o) => o.setName('message').setDescription('Message').setMaxLength(2000))
       .addAttachmentOption((o) => o.setName('file').setDescription('Photo, video, audio or file'))),
   new SlashCommandBuilder().setName('inbox').setDescription('Show your latest texts'),
+  new SlashCommandBuilder().setName('voicemail').setDescription('Your voicemail (with the latest recording)'),
   new SlashCommandBuilder().setName('call').setDescription('Call a LocalPhone number')
     .addStringOption((o) => o.setName('number').setDescription('Number to call').setRequired(true)),
   new SlashCommandBuilder().setName('hangup').setDescription('End the LocalPhone call in this server'),
@@ -102,6 +109,7 @@ export class DiscordAdapter implements Adapter {
 
   async start(bridge: Bridge) {
     this.bridge = bridge;
+    if (this.cfg.threadsFile) this.loadThreads();
     this.client.on('interactionCreate', (i) => this.onInteraction(i).catch((e) => console.error('[discord] interaction error', e)));
     const ready = new Promise<void>((r) => this.client.once('clientReady', () => r()));
     await this.client.login(this.cfg.token);
@@ -128,10 +136,48 @@ export class DiscordAdapter implements Adapter {
     return { platform: this.platform, platformUserId: userId };
   }
 
+  /** "<discord user>:<group id>" -> thread id. */
+  private threads: Record<string, string> = {};
+  private loadThreads() {
+    try { this.threads = JSON.parse(readFileSync(this.cfg.threadsFile!, 'utf8')); } catch { /* none yet */ }
+  }
+  private saveThreads() {
+    if (!this.cfg.threadsFile) return;
+    mkdirSync(dirname(this.cfg.threadsFile), { recursive: true });
+    writeFileSync(this.cfg.threadsFile, JSON.stringify(this.threads));
+  }
+
+  /** /group thread: this user's copy of a group chat goes to a private thread instead of DMs. */
+  private async bindThread(i: ChatInputCommandInteraction, groupId: number): Promise<Reply> {
+    const a = this.acct(i.user.id);
+    const { groups } = await this.bridge.api.post<{ groups: { id: number; name: string }[] }>('/api/bridge/groups', a).catch(() => ({ groups: [] }));
+    const g = groups.find((x) => x.id === groupId);
+    if (!g) return { ok: false, text: 'You are not in that group. See /group list.' };
+    const key = `${i.user.id}:${groupId}`;
+    if (!i.guild) {
+      const had = delete this.threads[key];
+      this.saveThreads();
+      return { ok: had, text: `**${g.name}** now arrives in your DMs.` };
+    }
+    if (i.channel?.type !== ChannelType.GuildText) return { ok: false, text: 'Use this in a normal text channel.' };
+    try {
+      const t = await (i.channel as TextChannel).threads.create({ name: `📱 ${g.name}`.slice(0, 100), type: ChannelType.PrivateThread, invitable: false });
+      await t.members.add(i.user.id);
+      this.threads[key] = t.id;
+      this.saveThreads();
+      return { ok: true, text: `**${g.name}** now arrives in <#${t.id}>. Use the **Reply to group** button there. Only you and people you add can see it.` };
+    } catch {
+      return { ok: false, text: 'I need the "Create Private Threads" and "Send Messages in Threads" permissions in this channel.' };
+    }
+  }
+
   private isStaff(i: Interaction) {
-    if (!this.cfg.supportRoleId) return true;
     const m = i.member as GuildMember | null;
-    return !!m?.roles?.cache?.has(this.cfg.supportRoleId);
+    if (this.cfg.supportRoleId) return !!m?.roles?.cache?.has(this.cfg.supportRoleId);
+    // No staff role set: only managers of the server that has the support channel (never everyone, never other servers).
+    const ch = this.cfg.supportChannelId ? this.client.channels.cache.get(this.cfg.supportChannelId) : undefined;
+    const supportGuild = ch && 'guildId' in ch ? ch.guildId : this.cfg.guildId;
+    return !!supportGuild && i.guildId === supportGuild && !!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
   }
 
   private async onInteraction(i: Interaction) {
@@ -202,6 +248,8 @@ export class DiscordAdapter implements Adapter {
           r = await c.groupCreate(a, i.options.getString('name', true), i.options.getString('members', true).split(/[,\s]+/).filter(Boolean));
         } else if (sub === 'list') {
           r = await c.groupList(a);
+        } else if (sub === 'thread') {
+          r = await this.bindThread(i, i.options.getInteger('id', true));
         } else {
           const media = await this.uploadAttachment(i, a);
           if (media === false) { r = { ok: false, text: 'That file type or size is not allowed.' }; break; }
@@ -211,6 +259,13 @@ export class DiscordAdapter implements Adapter {
       }
       case 'support': r = await c.text(a, '0', i.options.getString('message', true)); break;
       case 'inbox': r = await c.inbox(a); break;
+      case 'voicemail': {
+        const vm = await c.voicemail(a);
+        const audio = vm.latest ? await this.bridge.api.getFile(`/api/voicemail/${vm.latest}/audio`) : null;
+        const files = audio && audio.data.length < 8 * 1024 * 1024 ? [new AttachmentBuilder(audio.data, { name: audio.type.includes('mpeg') ? 'latest.mp3' : 'latest.wav' })] : [];
+        await i.editReply({ embeds: [embed(vm)], files });
+        return;
+      }
       case 'call': {
         if (this.calls) { r = { ok: true, text: await this.calls.outgoing(i, i.options.getString('number', true)) }; break; }
         const res = await c.checkCall(a, i.options.getString('number', true));
@@ -247,7 +302,7 @@ export class DiscordAdapter implements Adapter {
         }
         break;
       }
-      default: r = { ok: true, text: HELP.replaceAll(/^(register|link|unlink|mynumber|text|inbox|call|support|groups|group|hangup)/gm, '/$1') };
+      default: r = { ok: true, text: HELP.replaceAll(/^(register|link|unlink|mynumber|text|inbox|voicemail|call|support|groups|group|hangup)/gm, '/$1') };
     }
     await i.editReply({ embeds: [embed(r)] });
   }
@@ -305,18 +360,19 @@ export class DiscordAdapter implements Adapter {
     // RCS-style rich content: card -> embed fields + buttons, quick replies -> one-tap buttons, location -> map link.
     const r = d.rich;
     if (r) {
-      if (r.card) {
-        e.addFields({ name: `🃏 ${r.card.title}`.slice(0, 256), value: (r.card.description || '\u200b').slice(0, 1024) });
-        if (r.card.mediaId) {
-          const img = await this.bridge.api.getFile(`/api/media/${r.card.mediaId}`);
-          if (img?.type.startsWith('image/')) { files.push(new AttachmentBuilder(img.data, { name: 'card.png' })); e.setImage('attachment://card.png'); }
+      const cards = (r.card ? [r.card] : r.carousel ?? []) as any[];
+      for (const [n, card] of cards.entries()) {
+        e.addFields({ name: `🃏 ${card.title}`.slice(0, 256), value: (card.description || '\u200b').slice(0, 1024) });
+        if (card.mediaId && files.length < 9) {
+          const img = await this.bridge.api.getFile(`/api/media/${card.mediaId}`);
+          if (img?.type.startsWith('image/')) { files.push(new AttachmentBuilder(img.data, { name: `card${n}.png` })); if (n === 0) e.setImage('attachment://card0.png'); }
         }
       }
       if (r.location) e.addFields({ name: `📍 ${r.location.label ?? 'Shared location'}`.slice(0, 256), value: mapUrl(r.location.lat, r.location.lng) });
       if (r.voiceNote) e.addFields({ name: '🎤 Voice note', value: `${r.voiceNote.durationS}s (attached)` });
       const btns: ButtonBuilder[] = [];
       const replyTo = d.groupId ? `g${d.groupId}` : d.from;
-      for (const a of (r.card?.actions ?? []) as { type: string; label: string; value: string }[]) {
+      for (const a of cards.flatMap((x) => x.actions ?? []) as { type: string; label: string; value: string }[]) {
         if (a.type === 'url') btns.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(a.label).setURL(a.value));
         else if (a.type === 'location') { const [la, lo] = a.value.split(','); btns.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(`📍 ${a.label}`.slice(0, 80)).setURL(mapUrl(Number(la), Number(lo)))); }
         else if (a.type === 'call') btns.push(new ButtonBuilder().setStyle(ButtonStyle.Success).setLabel(`📞 ${a.label}`.slice(0, 80)).setCustomId(`callback:${a.value}`.slice(0, 100)));
@@ -326,6 +382,14 @@ export class DiscordAdapter implements Adapter {
       const seenIds = new Set(comps.map((b) => (b.data as any).custom_id));
       const unique = btns.filter((b) => { const id = (b.data as any).custom_id; if (!id) return true; if (seenIds.has(id)) return false; seenIds.add(id); return true; });
       for (let i = 0; i < unique.length && rows.length < 5; i += 5) rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(unique.slice(i, i + 5)));
+    }
+    const threadId = d.groupId ? this.threads[`${platformUserId}:${d.groupId}`] : undefined;
+    if (threadId) {
+      const t = await this.client.channels.fetch(threadId).catch(() => null);
+      if (t?.isThread()) {
+        const sent = await t.send({ embeds: [e], files, components: rows }).catch(() => null);
+        if (sent) return;
+      }
     }
     await user.send({ embeds: [e], files, components: rows });
   }

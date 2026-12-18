@@ -9,8 +9,12 @@ export type CardAction =
   | { type: 'call'; label: string; value: string }       // dials a LocalPhone number
   | { type: 'location'; label: string; value: string };  // "lat,lng" opens a map
 
+export interface RichCard { title: string; description?: string; mediaId?: string; actions?: CardAction[] }
+
 export interface RichContent {
-  card?: { title: string; description?: string; mediaId?: string; actions?: CardAction[] };
+  card?: RichCard;
+  /** Several cards side by side (2-10). Use either card or carousel. */
+  carousel?: RichCard[];
   /** Quick-reply chips shown under the message (max 5). */
   suggestions?: string[];
   location?: { lat: number; lng: number; label?: string };
@@ -31,14 +35,13 @@ const str = (v: unknown, max: number, name: string, required = false) => {
  * Validate untrusted rich content. `isLocalNumber` checks call actions stay inside LocalPhone,
  * `isEmergency` blocks card buttons that would dial emergency numbers.
  */
-export function validateRich(raw: unknown, checks: { isLocalNumber: (n: string) => boolean; isEmergency: (n: string) => boolean }): RichContent | null {
+export function validateRich(raw: unknown, checks: { isLocalNumber: (n: string) => boolean; isEmergency: (n: string) => boolean; isImage?: (mediaId: string) => boolean }): RichContent | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'rich must be an object');
   const r = raw as Record<string, any>;
   const out: RichContent = {};
 
-  if (r.card !== undefined) {
-    const c = r.card;
+  const parseCard = (c: any): RichCard => {
     if (typeof c !== 'object' || c === null) throw new HttpError(400, 'card must be an object');
     const actions: CardAction[] = [];
     if (c.actions !== undefined) {
@@ -64,7 +67,16 @@ export function validateRich(raw: unknown, checks: { isLocalNumber: (n: string) 
         actions.push({ type: a.type, label, value });
       }
     }
-    out.card = { title: str(c.title, 100, 'card.title', true)!, description: str(c.description, 1000, 'card.description'), mediaId: str(c.mediaId, 64, 'card.mediaId'), actions };
+    const mediaId = str(c.mediaId, 64, 'card.mediaId');
+    if (mediaId && checks.isImage && !checks.isImage(mediaId)) throw new HttpError(400, 'card.mediaId must be an image you uploaded');
+    return { title: str(c.title, 100, 'card.title', true)!, description: str(c.description, 1000, 'card.description'), mediaId, actions };
+  };
+
+  if (r.card !== undefined && r.carousel !== undefined) throw new HttpError(400, 'Use either card or carousel, not both');
+  if (r.card !== undefined) out.card = parseCard(r.card);
+  if (r.carousel !== undefined) {
+    if (!Array.isArray(r.carousel) || r.carousel.length < 2 || r.carousel.length > 10) throw new HttpError(400, 'carousel: 2-10 cards');
+    out.carousel = r.carousel.map(parseCard);
   }
 
   if (r.suggestions !== undefined) {
@@ -92,9 +104,9 @@ export function validateRich(raw: unknown, checks: { isLocalNumber: (n: string) 
 export function richFallback(r: RichContent | null | undefined): string {
   if (!r) return '';
   const lines: string[] = [];
-  if (r.card) {
-    lines.push(`🃏 ${r.card.title}${r.card.description ? ` - ${r.card.description}` : ''}`);
-    for (const a of r.card.actions ?? []) lines.push(`  • ${a.label}${a.type === 'url' ? `: ${a.value}` : a.type === 'call' ? ` (call ${a.value})` : ''}`);
+  for (const c of r.card ? [r.card] : r.carousel ?? []) {
+    lines.push(`🃏 ${c.title}${c.description ? ` - ${c.description}` : ''}`);
+    for (const a of c.actions ?? []) lines.push(`  • ${a.label}${a.type === 'url' ? `: ${a.value}` : a.type === 'call' ? ` (call ${a.value})` : ''}`);
   }
   if (r.location) lines.push(`📍 ${r.location.label ?? 'Location'}: https://www.openstreetmap.org/?mlat=${r.location.lat}&mlon=${r.location.lng}#map=16/${r.location.lat}/${r.location.lng}`);
   if (r.voiceNote) lines.push(`🎤 Voice note (${r.voiceNote.durationS}s)`);

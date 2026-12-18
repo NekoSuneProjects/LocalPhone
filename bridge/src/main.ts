@@ -22,6 +22,7 @@ for (const name of enabled) {
       supportChannelId: env.DISCORD_SUPPORT_CHANNEL_ID || undefined,
       supportRoleId: env.DISCORD_SUPPORT_ROLE_ID || undefined,
       callRoleId: env.DISCORD_CALL_ROLE_ID || undefined,
+      threadsFile: 'data/discord-threads.json',
       sip: env.VOICE_FREESWITCH_HOST ? {
         bindHost: env.VOICE_SIP_BIND || '0.0.0.0',
         port: Number(env.VOICE_SIP_PORT || 5070),

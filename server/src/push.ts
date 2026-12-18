@@ -119,6 +119,8 @@ export function eventToPush(ev: { type: string; data: Record<string, any> }): Pu
       };
     case 'voicemail.new':
       return { data, notification: { title: `📼 Voicemail from ${d.fromDisplay}`, body: d.transcript || `${d.durationS}s message` }, tag: 'voicemail' };
+    case 'call.answered':
+      return { data }; // data-only: stop ringing on the other devices
     case 'call.missed':
       return { data, notification: { title: '📵 Missed call', body: d.fromDisplay }, tag: `missed-${d.from}` };
     case 'call.incoming':

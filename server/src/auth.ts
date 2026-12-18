@@ -16,20 +16,20 @@ export function verifyPassword(pw: string, stored: string): boolean {
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function signToken(userId: number, secret: string, now = Date.now()): string {
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp: now + TOKEN_TTL_MS })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ uid: userId, iat: now, exp: now + TOKEN_TTL_MS })).toString('base64url');
   const sig = createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-export function verifyToken(token: string, secret: string, now = Date.now()): number | null {
+export function verifyToken(token: string, secret: string, now = Date.now()): { uid: number; iat: number } | null {
   const [payload, sig] = token.split('.');
   if (!payload || !sig) return null;
   const expected = createHmac('sha256', secret).update(payload).digest();
   const given = Buffer.from(sig, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
-    const { uid, exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return typeof uid === 'number' && typeof exp === 'number' && exp > now ? uid : null;
+    const { uid, exp, iat } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return typeof uid === 'number' && typeof exp === 'number' && exp > now ? { uid, iat: typeof iat === 'number' ? iat : 0 } : null;
   } catch {
     return null;
   }

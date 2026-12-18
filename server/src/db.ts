@@ -187,10 +187,13 @@ export function openDb(path: string): Db {
     'ALTER TABLE messages ADD COLUMN media TEXT', 'ALTER TABLE messages ADD COLUMN group_id INTEGER',
     'ALTER TABLE messages ADD COLUMN reply_to INTEGER', 'ALTER TABLE messages ADD COLUMN edited_at INTEGER',
     'ALTER TABLE messages ADD COLUMN deleted_at INTEGER', 'ALTER TABLE messages ADD COLUMN reactions TEXT',
+    'ALTER TABLE sip_accounts ADD COLUMN salt TEXT', 'ALTER TABLE users ADD COLUMN tokens_valid_after INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN extension TEXT', 'ALTER TABLE call_logs ADD COLUMN duration_s INTEGER',
     'ALTER TABLE messages ADD COLUMN auto INTEGER', 'ALTER TABLE messages ADD COLUMN rich TEXT',
   ]) {
     try { db.exec(sql); } catch { /* already there */ }
   }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_extension ON users(extension) WHERE extension IS NOT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_group ON messages(group_id, created_at)');
   return db;
 }
@@ -205,6 +208,42 @@ export function isTaken(db: Db, e164: string, now = Date.now()): boolean {
   return row.released_at !== null && now - row.released_at < RELEASE_COOLDOWN_MS;
 }
 
+/**
+ * Forget everything tied to a number so its next owner starts clean: texts, voicemail, call history,
+ * groups and the SIP login. Returns voicemail files to delete from disk.
+ */
+export function purgeNumber(db: Db, e164: string): string[] {
+  const files = purgeVoicemail(db, e164);
+  db.prepare('DELETE FROM messages WHERE from_e164 = ? OR to_e164 = ?').run(e164, e164);
+  db.prepare('DELETE FROM voicemails WHERE from_e164 = ?').run(e164);
+  db.prepare('DELETE FROM call_logs WHERE from_e164 = ? OR to_e164 = ?').run(e164, e164);
+  db.prepare('DELETE FROM tickets WHERE user_e164 = ?').run(e164);
+  db.prepare('DELETE FROM contacts WHERE e164 = ?').run(e164);
+  db.prepare('DELETE FROM blocked_numbers WHERE e164 = ?').run(e164);
+  cutAccess(db, e164);
+  return files;
+}
+
+/** Delete a number's mailbox. Returns the audio files. */
+export function purgeVoicemail(db: Db, e164: string): string[] {
+  const files = (db.prepare("SELECT file FROM voicemails WHERE to_e164 = ? AND file <> ''").all(e164) as { file: string }[]).map((v) => v.file);
+  db.prepare('DELETE FROM voicemails WHERE to_e164 = ?').run(e164);
+  return files;
+}
+
+/** The old owner must not keep calling, or reading groups, as this number. */
+function cutAccess(db: Db, e164: string) {
+  db.prepare('DELETE FROM sip_accounts WHERE e164 = ?').run(e164);
+  db.prepare('DELETE FROM group_members WHERE e164 = ?').run(e164);
+  db.prepare('DELETE FROM scheduled_messages WHERE from_e164 = ? AND sent_at IS NULL').run(e164);
+}
+
+/** Take a number away from its owner and start the 30 day cooldown. */
+export function releaseNumber(db: Db, e164: string, now = Date.now()) {
+  db.prepare("UPDATE numbers SET user_id = NULL, is_primary = 0, kind = 'user', label = NULL, released_at = ? WHERE e164 = ?").run(now, e164);
+  cutAccess(db, e164);
+}
+
 /** Atomically give a number to a user. Returns false if someone else got it first. */
 export function claimNumber(db: Db, e164: string, userId: number, primary: boolean, now = Date.now()): boolean {
   const reuse = db
@@ -213,7 +252,7 @@ export function claimNumber(db: Db, e164: string, userId: number, primary: boole
        WHERE e164 = ? AND user_id IS NULL AND kind = 'user' AND (released_at IS NULL OR released_at < ?)`,
     )
     .run(userId, primary ? 1 : 0, now, e164, now - RELEASE_COOLDOWN_MS);
-  if (reuse.changes === 1) return true;
+  if (reuse.changes === 1) { purgeNumber(db, e164); return true; }
   const ins = db
     .prepare(`INSERT INTO numbers (e164, user_id, kind, is_primary, created_at) VALUES (?, ?, 'user', ?, ?) ON CONFLICT DO NOTHING`)
     .run(e164, userId, primary ? 1 : 0, now);

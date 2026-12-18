@@ -1,6 +1,6 @@
 // FreeSWITCH integration via mod_xml_curl: FreeSWITCH asks us for the dialplan (where does this
 // call go?) and the directory (SIP login for a number). All routing rules stay in Numbering.resolveDial.
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Numbering } from './numbering/numbers.ts';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -16,8 +16,11 @@ export function a1Hash(user: string, realm: string, password: string) {
   return createHash('md5').update(`${user}:${realm}:${password}`).digest('hex');
 }
 
-export function newSipPassword() {
-  return randomBytes(12).toString('base64url');
+export const newSipSalt = () => randomBytes(12).toString('base64url');
+
+/** Derived, not stored: every device of a number gets the same login, and a new salt logs them all out. */
+export function sipPassword(secret: string, e164: string, salt: string) {
+  return createHmac('sha256', secret).update(`sip:${e164}:${salt}`).digest('base64url').slice(0, 24);
 }
 
 /** Ringback tone per country (FreeSWITCH tone-stream syntax). */
@@ -28,12 +31,15 @@ const RINGBACK: Record<string, string> = {
 
 type Action = [app: string, data?: string];
 
-function extension(name: string, actions: Action[], vars: Record<string, string> = {}) {
+/** `pre` = a condition FreeSWITCH evaluates itself, with actions that run first when it matches. */
+function extension(name: string, actions: Action[], vars: Record<string, string> = {}, pre?: { field: string; expression: string; actions: Action[] }) {
   const set = Object.entries(vars).map(([k, v]) => `<action application="set" data="${esc(`${k}=${v}`)}"/>`).join('');
-  const acts = actions.map(([a, d]) => `<action application="${esc(a)}"${d !== undefined ? ` data="${esc(d)}"` : ''}/>`).join('');
+  const xml = (list: Action[]) => list.map(([a, d]) => `<action application="${esc(a)}"${d !== undefined ? ` data="${esc(d)}"` : ''}/>`).join('');
+  const acts = xml(actions);
+  const first = pre ? `<condition field="${esc(pre.field)}" expression="${esc(pre.expression)}" break="never">${set}${xml(pre.actions)}</condition>\n` : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <document type="freeswitch/xml"><section name="dialplan"><context name="localphone">
-<extension name="${esc(name)}"><condition field="destination_number" expression="^.*$">${set}${acts}</condition></extension>
+<extension name="${esc(name)}">${first}<condition field="destination_number" expression="^.*$">${set}${acts}</condition></extension>
 </context></section></document>`;
 }
 
@@ -50,7 +56,12 @@ export interface DialplanDeps {
   /** Has the callee blocked this caller? */
   isBlocked: (callee: string, caller: string) => boolean;
   logBlocked: (code: string) => void;
-  logCall: (from: string, to: string, result: string) => void;
+  /** Returns the call log id, so the outcome can be filled in when the call ends. */
+  logCall: (from: string, to: string, result: string) => number;
+  /** Custom voicemail greeting (file path FreeSWITCH can read), if the user set one. */
+  greetingOf?: (e164: string) => string | null;
+  /** Number behind a staff extension (support menu). */
+  extensionTarget?: (ext: string) => string | null;
   /** Number of staff/devices to ring for support; empty = straight to support voicemail. */
   supportTargets: () => string[];
   /** Callee's DND / forwarding / ring time / recording settings (null = defaults). */
@@ -59,7 +70,11 @@ export interface DialplanDeps {
   /** "server:<guildId>:<channelId>" if this number is a Discord server line. */
   serverLine?: (e164: string) => string | null;
   /** Called when a user's devices are about to ring (push wake-up). */
-  onRing?: (callee: string, caller: string | null) => void;
+  onRing?: (callee: string, caller: string | null, uuid: string) => void;
+  /** Does the owner have a phone we can wake with a push? */
+  canWake?: (e164: string) => boolean;
+  /** True when this call is being re-routed because the user tapped Answer on a woken phone. */
+  pickedUp?: (uuid: string) => boolean;
 }
 
 const SIT = 'tone_stream://%(274,0,913.8);%(274,0,1370.6);%(380,0,1776.7)';
@@ -76,6 +91,11 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
   const caller = e164FromSip(callerSip);
   const home = caller ? deps.numbering.locate(caller)?.plan.country : undefined;
   const r = deps.numbering.resolveDial(dest, home);
+  /** Custom greeting first (then skip the stock one), then record. */
+  const toVoicemail = (e164: string): Action[] => {
+    const g = deps.greetingOf?.(e164);
+    return g ? [['set', 'skip_greeting=true'], ['sleep', '300'], ['playback', g], vm(e164)] : [vm(e164)];
+  };
   const country = r.kind === 'internal' ? r.country : home ?? deps.numbering.defaultCountry;
   const ringback = RINGBACK[country] ?? RINGBACK.US!;
   const from = caller ?? callerSip;
@@ -100,10 +120,16 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
   }
 
   // Support phone menu choices (we transfer here after "press 1, 2 or 3").
-  const ivr = /^lp-support-(\d)$/.exec(dest);
+  const ivr = /^lp-support-(\d{1,4})$/.exec(dest);
   if (ivr) {
     const supportE164 = `+${deps.numbering.plan(country).countryCode}${deps.numbering.plan(country).supportNsn}`;
     const targets = deps.supportTargets().map((t) => `user/${sipUser(t)}@\${domain_name}`).join(',');
+    if (ivr[1]!.length > 1) {
+      const target = deps.extensionTarget?.(ivr[1]!);
+      return target
+        ? extension('lp-support-ext', [['transfer', `${sipUser(target)} XML localphone`]])
+        : extension('lp-support-noext', [['speak', 'flite|kal|That extension does not exist.'], ['transfer', '0 XML localphone']]);
+    }
     if (ivr[1] === '2') {
       return extension('lp-support-abuse', [['speak', 'flite|kal|To report abuse, leave a message with the number and what happened. You can also block the number in the app.'], vm(supportE164)]);
     }
@@ -122,8 +148,8 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       deps.logCall(from, r.e164, 'support');
       return extension('lp-support', [
         ['answer'],
-        ['speak', 'flite|kal|You have reached LocalPhone Support. For account help, press 1. To report abuse, press 2. To leave a message, press 3.'],
-        ['play_and_get_digits', '1 1 3 6000 # silence_stream://250 silence_stream://250 lp_choice [123]'],
+        ['speak', 'flite|kal|You have reached LocalPhone Support. For account help, press 1. To report abuse, press 2. To leave a message, press 3. Or enter an extension.'],
+        ['play_and_get_digits', '1 4 3 6000 # silence_stream://250 silence_stream://250 lp_choice ^([123]|[4-9][0-9]{1,3})$ 2000'],
         ['transfer', 'lp-support-${lp_choice} XML localphone'],
       ], { lp_choice: '1' });
     case 'internal': {
@@ -151,15 +177,15 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       const line = deps.serverLine?.(r.e164);
       const bot = deps.botTarget(r.e164);
       if (line) {
-        deps.logCall(from, r.e164, 'server_line');
-        return extension('lp-server-line', bot ? [['bridge', `sofia/localphone/sip:${sipUser(r.e164)}@${bot}`], vm(r.e164)] : [['answer'], vm(r.e164)], vars);
+        vars.lp_log_id = String(deps.logCall(from, r.e164, 'server_line'));
+        return extension('lp-server-line', bot ? [['bridge', `sofia/localphone/sip:${sipUser(r.e164)}@${bot}`], ...toVoicemail(r.e164)] : [['answer'], ...toVoicemail(r.e164)], vars);
       }
 
       // Do Not Disturb (favorites may still ring) -> straight to voicemail.
       const favorite = !!caller && !!deps.isFavorite?.(r.e164, caller);
       if (st?.dnd && !(st.allowFavorites && favorite)) {
-        deps.logCall(from, r.e164, 'dnd');
-        return extension('lp-dnd', [['answer'], vm(r.e164)], vars);
+        vars.lp_log_id = String(deps.logCall(from, r.e164, 'dnd'));
+        return extension('lp-dnd', [['answer'], ...toVoicemail(r.e164)], vars);
       }
 
       // Call forwarding (only once, to avoid loops).
@@ -167,7 +193,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       if (st?.forwardTo && !alreadyForwarded) {
         if (st.forwardTo === 'voicemail') {
           deps.logCall(from, r.e164, 'forward_voicemail');
-          return extension('lp-fwd-vm', [['answer'], vm(r.e164)], vars);
+          return extension('lp-fwd-vm', [['answer'], ...toVoicemail(r.e164)], vars);
         }
         if (st.forwardTo.startsWith('+') && deps.numbering.locate(st.forwardTo)) {
           deps.logCall(from, r.e164, `forward:${st.forwardTo}`);
@@ -185,11 +211,19 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
         vars.execute_on_answer = 'speak flite|kal|This call is being recorded.';
         actions.push(['record_session', `\${recordings_dir}/localphone/\${strftime(%Y-%m-%d)}/\${uuid}.wav`]);
       }
-      deps.logCall(from, r.e164, 'dialed');
-      deps.onRing?.(r.e164, caller);
+      const uuid = params.get('Unique-ID') ?? '';
+      const oldLog = params.get('variable_lp_log_id');
+      const picked = !!uuid && !!deps.pickedUp?.(uuid);
+      vars.lp_log_id = picked && oldLog ? oldLog : String(deps.logCall(from, r.e164, 'dialed'));
+      if (!picked) deps.onRing?.(r.e164, caller, uuid);
       // Ring all at once (comma): the user's SIP devices + the Discord bot if their number is linked to Discord.
-      actions.push(['bridge', targets.join(',')], ['answer'], vm(r.e164));
-      return extension('lp-internal', actions, vars);
+      actions.push(['bridge', targets.join(',')], ['answer'], ...toVoicemail(r.e164));
+      // Phone app closed (no SIP registration) but reachable by push: keep the caller ringing while it wakes up,
+      // instead of failing straight to voicemail. Answer re-routes the call (see /api/calls/pickup).
+      const wait = !bot && !picked && deps.canWake?.(r.e164)
+        ? { field: `\${sofia_contact(*/${sipUser(r.e164)}@\${domain_name})}`, expression: '^error', actions: [['ring_ready'], ['sleep', String((st?.ringSeconds ?? 25) * 1000)]] as Action[] }
+        : undefined;
+      return extension('lp-internal', actions, vars, wait);
     }
     default:
       deps.logCall(from, dest, 'invalid');

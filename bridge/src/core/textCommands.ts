@@ -18,7 +18,7 @@ export async function handleTextCommand(cmds: Commands, line: string, ctx: TextC
   switch (cmd) {
     case 'help':
     case 'phone':
-      return { ok: true, text: HELP.replaceAll(/^(register|link|unlink|mynumber|text|inbox|call|support|groups|group|hangup)/gm, `${prefix}$1`) };
+      return { ok: true, text: HELP.replaceAll(/^(register|link|unlink|mynumber|text|inbox|voicemail|call|support|groups|group|hangup)/gm, `${prefix}$1`) };
     case 'register':
       return cmds.register(a, ctx.displayName, rest[0]?.toUpperCase());
     case 'link':
@@ -47,6 +47,9 @@ export async function handleTextCommand(cmds: Commands, line: string, ctx: TextC
       return rest.length ? cmds.text(a, '0', rest.join(' ')) : { ok: false, text: `Usage: ${prefix}support <message>` };
     case 'inbox':
       return cmds.inbox(a);
+    case 'voicemail':
+    case 'vm':
+      return cmds.voicemail(a);
     case 'call': {
       if (!rest[0]) return { ok: false, text: `Usage: ${prefix}call <number>` };
       const r = await cmds.checkCall(a, rest.join(''));

@@ -47,7 +47,7 @@ test('API tokens, summary, webhooks, OAuth (Alexa), click-to-call via ESL', asyn
 
   const app = createApp({ port: 0, dbPath: ':memory:', secret: 's', countries: ['US'], defaultCountry: 'US', usAreaCodes: ['202'], maxNumbersPerUser: 3,
     serviceKey: 'k', sipDomain: 'lp.test', sipWssUrl: 'w', eslHost: '', eslPort: 0, eslPassword: '', adminUsers: [], botSip: '', botIps: [], whisperCmd: '',
-    mediaDir: mkdtempSync(join(tmpdir(), 'lpint-')), authPerMinute: 100, usAreaCodePool: [], fcmServiceAccount: '', fcmBase: '',
+    mediaDir: mkdtempSync(join(tmpdir(), 'lpint-')), authPerMinute: 100, usAreaCodePool: [], fcmServiceAccount: '', fcmBase: '', webhookAllowPrivate: true,
     oauthRedirects: ['https://pitangui.amazon.com/', 'https://layla.amazon.com/'] }, openDb(':memory:'));
   await new Promise<void>((r) => app.server.listen(0, () => r()));
   const esl = startEsl({ host: '127.0.0.1', port: (fakeFs.address() as AddressInfo).port, password: 'ClueCon', onEvent: () => {} });
