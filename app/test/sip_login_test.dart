@@ -1,5 +1,4 @@
 // The calling login (SIP over WebSocket) against a small stand-in for FreeSWITCH.
-import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localphone/sip.dart';

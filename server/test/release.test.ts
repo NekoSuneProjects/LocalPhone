@@ -319,3 +319,11 @@ test('the web page has everything for calls in the browser', async () => {
   }
   assert.equal((await fetch(base + '/package.json')).status, 404);
 });
+
+test('an existing number that cannot be reached goes to its voicemail', async () => {
+  const a = await reg('caller9'), b = await reg('never9'); // never9 has no phone connected at all
+  const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': b.num.slice(1), variable_sip_auth_username: a.num.slice(1) });
+  assert.ok(xml.includes('continue_on_fail=true'), xml); // offline, busy, declined or unanswered: go on to the next step
+  assert.match(xml, new RegExp(`application="bridge".*application="answer".*application="voicemail" data="default \\$\\{domain_name\\} ${b.num.slice(1)}"`));
+  assert.match(await fs({ section: 'directory', user: b.num.slice(1) }), /name="vm-enabled" value="true"/); // the mailbox exists
+});
