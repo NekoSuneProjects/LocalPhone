@@ -1,7 +1,7 @@
 ; Inno Setup script for the Windows installer (run by tools\build-app.ps1)
 #define AppName "LocalPhone"
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.0.1"
 #endif
 #define Src "..\app\build\windows\x64\runner\Release"
 
