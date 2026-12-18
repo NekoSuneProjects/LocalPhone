@@ -136,8 +136,13 @@ write(`${res}/drawable-v26/launcher_foreground.xml`, vector(`<path android:pathD
         <path android:fillColor="#FFFFFF" android:pathData="${phone}"/>`));
 write(`${res}/drawable-v26/launcher_monochrome.xml`, vector(`<path android:fillColor="#FFFFFF" android:fillType="evenOdd"
             android:pathData="${head} ${link} ${phone}"/>`));
+// Android only accepts a colour by name here, not as #0F172A.
+write(`${res}/values/launcher_colors.xml`, `<resources>
+    <color name="launcher_background">${navy}</color>
+</resources>
+`);
 write(`${res}/mipmap-anydpi-v26/ic_launcher.xml`, `<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="${navy}"/>
+    <background android:drawable="@color/launcher_background"/>
     <foreground android:drawable="@drawable/launcher_foreground"/>
     <monochrome android:drawable="@drawable/launcher_monochrome"/>
 </adaptive-icon>
