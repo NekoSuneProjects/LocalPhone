@@ -149,7 +149,13 @@ class VoicemailScreenState extends State<VoicemailScreen> {
                             if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r['message'] ?? 'Calling…')));
                           }
                         } else if (a == 'delete') {
-                          await widget.api.voicemailDelete(v['id']);
+                          if (_playing == v['id']) await _player.stop();
+                          if (mounted) setState(() { _playing = _playing == v['id'] ? null : _playing; _items = [for (final x in _items) if (x['id'] != v['id']) x]; }); // gone at once
+                          try {
+                            await widget.api.voicemailDelete(v['id']);
+                          } catch (e) {
+                            _snack('$e');
+                          }
                           reload();
                         }
                       },

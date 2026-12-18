@@ -71,11 +71,30 @@ class PushService {
 
   static bool get _inBackground => Platform.isAndroid && WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
 
-  /// A call is coming in over our own connection while the app is not on screen.
-  static Future<void> ring(Map<String, dynamic> data) async {
-    if (!stay.value || _firebase || !_inBackground) return;
-    await _android.invokeMethod('wake');
-    await showIncomingCallUi(data);
+  static DateTime? _shown; // when the pop-up for the current call appeared
+  static bool _accepted = false;
+  static DateTime _endedByUs = DateTime(2000);
+
+  /// A call is coming in while the app is not on screen: show who is calling, with Answer and Decline.
+  /// True = the pop-up is there and plays the ringtone.
+  static Future<bool> ring(Map<String, dynamic> data) async {
+    if (!_started || _firebase || !_inBackground) return false;
+    // The live event and the call itself both get here: one pop-up is enough.
+    if (_shown != null && DateTime.now().difference(_shown!) < const Duration(seconds: 40)) return true;
+    _shown = DateTime.now();
+    _accepted = false;
+    try {
+      await _android.invokeMethod('wake');
+      await showIncomingCallUi(data);
+      if (await _android.invokeMethod<bool>('canNotify') == true) return true;
+    } catch (_) {/* the app rings by itself */}
+    _shown = null;
+    return false;
+  }
+
+  /// Answered in the app itself instead of in the pop-up: remove the pop-up, keep the call.
+  static void connected() {
+    if (_shown != null && !_accepted) callEnded().ignore();
   }
 
   /// A text, voicemail or missed call arrived over our own connection while the app is not on screen.
@@ -107,8 +126,12 @@ class PushService {
         await setStay(api, true).catchError((_) {});
       }
       FlutterCallkitIncoming.onEvent.listen((e) {
-        if (e?.event == Event.actionCallAccept) _answered();
-        if (e?.event == Event.actionCallDecline || e?.event == Event.actionCallEnded) _onDecline?.call();
+        if (e?.event == Event.actionCallAccept) {
+          _accepted = true;
+          _answered();
+        }
+        final ours = DateTime.now().difference(_endedByUs) < const Duration(seconds: 2); // we removed the pop-up, nobody declined
+        if (e?.event == Event.actionCallDecline || (e?.event == Event.actionCallEnded && !ours)) _onDecline?.call();
       });
       if (_firebase) {
         FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
@@ -145,6 +168,8 @@ class PushService {
 
   /// The call is over: remove the ongoing-call notification (it keeps the microphone alive in the background until then).
   static Future<void> callEnded() async {
+    _shown = null;
+    _endedByUs = DateTime.now();
     if (_started) await FlutterCallkitIncoming.endAllCalls();
   }
 

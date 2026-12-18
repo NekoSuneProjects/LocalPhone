@@ -2,6 +2,7 @@
 // call go?) and the directory (SIP login for a number). All routing rules stay in Numbering.resolveDial.
 import { CONFERENCE } from './numbering/plans.ts';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { WARNING_LABEL } from './fraud.ts';
 import type { Numbering } from './numbering/numbers.ts';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -177,7 +178,7 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       }
       const vars: Record<string, string> = {
         ringback, transfer_ringback: ringback, continue_on_fail: 'true', hangup_after_bridge: 'true',
-        effective_caller_id_number: caller ?? 'unknown', effective_caller_id_name: (caller && deps.warningOf?.(caller) ? `${deps.warningOf(caller)!.toUpperCase()} WARNING ` : '') + (params.get('Caller-Caller-ID-Name') ?? ''),
+        effective_caller_id_number: caller ?? 'unknown', effective_caller_id_name: (caller && deps.warningOf?.(caller) ? `${WARNING_LABEL[deps.warningOf(caller)!]} ` : '') + (params.get('Caller-Caller-ID-Name') ?? ''),
         lp_to: r.e164, lp_from: caller ?? '', // read back on CHANNEL_HANGUP_COMPLETE for missed-call alerts
       };
       const st = deps.settingsOf?.(r.e164) ?? null;

@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.ts';
@@ -430,4 +430,78 @@ test('phones stop ringing when the call goes to voicemail', async () => {
   while (!text.includes('call.answered')) text += new TextDecoder().decode((await body.read()).value);
   assert.ok(text.includes('"voicemail":true'));
   stream.abort();
+});
+
+test('a voicemail deleted by phone leaves the page too', async () => {
+  const [a, b] = [await reg('vmdel_a'), await reg('vmdel_b')];
+  const box = mkdtempSync(join(tmpdir(), 'lpbox-'));
+  const leave = (file: string) => app.handleFsEvent({ 'Event-Subclass': 'vm::maintenance', 'VM-Action': 'leave-message', 'VM-User': a.num.slice(1), 'VM-Caller-ID-Number': b.num.slice(1), 'VM-Message-Len': '3', 'VM-File-Path': file });
+  const list = async () => (await call('GET', '/api/voicemail', undefined, a.token)).data.voicemails.length;
+  const keep = join(box, 'msg_1.wav'), gone = join(box, 'msg_2.wav');
+  for (const f of [keep, gone]) { writeFileSync(f, wav()); leave(f); }
+  leave('/mailbox/we/cannot/see/msg_3.wav');
+  assert.equal(await list(), 3);
+  rmSync(gone);
+  assert.equal(await list(), 2);
+});
+
+test('scam detection: reports, scam texts and mass contact give a warning, normal use does not', async () => {
+  const warning = (n: string) => (db.prepare('SELECT warning FROM numbers WHERE e164 = ?').get(n) as any).warning;
+  const people: { token: string; num: string }[] = [];
+  for (let i = 0; i < 26; i++) people.push(await reg(`crowd_${i}`));
+  const [reported, texter, spammer, normal] = [await reg('sus_rep'), await reg('sus_txt'), await reg('sus_mass'), await reg('sus_ok')];
+  const report = (i: number) => call('POST', '/api/reports', { number: reported.num, reason: 'asked for my code' }, people[i]!.token);
+  for (let i = 0; i < 4; i++) await report(i);
+  assert.equal(warning(reported.num), null, 'brand-new accounts cannot get somebody flagged');
+  db.prepare("UPDATE users SET created_at = created_at - 172800000 WHERE username LIKE 'crowd_%'").run();
+  await report(0); await report(0);
+  assert.equal(warning(reported.num), 'suspected');
+
+  const text = (who: typeof normal, i: number, body: string) => call('POST', '/api/messages', { to: people[i]!.num, body }, who.token);
+  for (let i = 0; i < 5; i++) await text(texter, i, 'Your account is locked, send me the code we texted you');
+  assert.equal(warning(texter.num), 'suspected');
+  for (let i = 0; i < 24; i++) await text(spammer, i, 'hi');
+  assert.equal(warning(spammer.num), null);
+  await text(spammer, 24, 'hi');
+  assert.equal(warning(spammer.num), 'suspected');
+  for (let i = 0; i < 10; i++) await text(normal, i, 'Party at my place, the door code is on the invite. See you!');
+  assert.equal(warning(normal.num), null);
+
+  const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
+  assert.equal((await call('GET', '/api/admin/reports', undefined, boss)).data.suspected.length, 3);
+  await call('POST', '/api/staff/flag', { number: spammer.num, warning: null }, boss);
+  await text(spammer, 25, 'hello');
+  assert.equal(warning(spammer.num), null, 'stays clear after staff checked it');
+  assert.equal((await call('POST', '/api/staff/flag', { number: texter.num, warning: 'fraud' }, boss)).data.warning, 'fraud');
+});
+
+test('new accounts choose their number once; burning lets you choose too', async () => {
+  const a = await reg('chooser');
+  const free = async () => (await call('GET', '/api/numbers/suggest', undefined, a.token)).data.numbers[0].e164 as string;
+  const me = async () => (await call('GET', '/api/me', undefined, a.token)).data;
+  assert.equal((await me()).canChooseNumber, true);
+  assert.equal((await call('POST', '/api/numbers/choose', { e164: '+12025550100' }, a.token)).status, 403);
+  const first = await free();
+  assert.equal((await call('POST', '/api/numbers/choose', { e164: first }, a.token)).status, 200);
+  assert.deepEqual((await me()).numbers.map((n: any) => [n.e164, n.primary]), [[first, true]]);
+  assert.equal((await call('POST', '/api/numbers/choose', { e164: await free() }, a.token)).status, 409, 'only once');
+  const second = await free();
+  assert.equal((await call('POST', '/api/numbers/burn', { e164: second }, a.token)).data.e164, second);
+  for (const n of [first, '+12025550100']) assert.notEqual((await call('POST', '/api/numbers/claim', { e164: n }, a.token)).status, 200);
+});
+
+test('US numbers are chosen by state, UK numbers are always random', async () => {
+  const us = await reg('region_us');
+  const regions = (await call('GET', '/api/numbers/regions', undefined, us.token)).data.regions;
+  assert.ok(regions.includes('Washington DC'));
+  const dc = (await call('GET', '/api/numbers/suggest?region=Washington%20DC', undefined, us.token)).data.numbers;
+  assert.ok(dc.length === 5 && dc.every((n: any) => n.e164.startsWith('+1202')));
+  assert.equal((await call('POST', '/api/numbers/choose', { e164: dc[0].e164 }, us.token)).status, 200);
+
+  const r = (await call('POST', '/api/register', { username: 'region_gb', password: 'password123', country: 'GB' })).data;
+  assert.equal(r.user.canChooseNumber, false);
+  assert.deepEqual((await call('GET', '/api/numbers/regions', undefined, r.token)).data.regions, []);
+  assert.equal((await call('POST', '/api/numbers/burn', { e164: dc[1].e164 }, r.token)).status, 403);
+  const fresh = await call('POST', '/api/numbers/burn', {}, r.token);
+  assert.ok(fresh.status === 200 && fresh.data.e164.startsWith('+44'));
 });

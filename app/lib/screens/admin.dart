@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../api.dart';
+import 'trust.dart';
 
 /// Server admin: people (role, extension, numbers), abuse reports, number pool, hold music.
 class AdminScreen extends StatefulWidget {
@@ -113,8 +114,7 @@ class _AdminScreenState extends State<AdminScreen> {
                       const PopupMenuItem(value: 'assign', child: Text('Assign number')),
                       if ((u['numbers'] as List).isNotEmpty) PopupMenuItem(value: 'verify:${u['numbers'][0]['e164']}', child: const Text('Verify business name')),
                       for (final n in u['numbers'] as List) ...[
-                        PopupMenuItem(value: 'flag:scam:${n['e164']}', child: Text('Flag ${n['display']} as scam')),
-                        PopupMenuItem(value: 'flag:abuse:${n['e164']}', child: Text('Flag ${n['display']} as abuse')),
+                        for (final w in staffWarnings) PopupMenuItem(value: 'flag:$w:${n['e164']}', child: Text('Flag ${n['display']} as $w')),
                         if (n['warning'] != null) PopupMenuItem(value: 'flag::${n['e164']}', child: Text('Remove warning from ${n['display']}')),
                       ],
                       for (final n in u['numbers'] as List) PopupMenuItem(value: 'revoke:${n['e164']}', child: Text('Revoke ${n['display']}')),
@@ -129,10 +129,10 @@ class _AdminScreenState extends State<AdminScreen> {
                     tooltip: 'Warn people about ${r['e164']}', icon: Icon(r['warning'] != null ? Icons.warning_amber : Icons.more_vert),
                     onSelected: (w) => _try(() async { await widget.api.flagNumber(r['e164'], w.isEmpty ? null : w, note: '${r['reason']}'); await _load(); }),
                     itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'scam', child: Text('Flag as scam')), const PopupMenuItem(value: 'abuse', child: Text('Flag as abuse')),
+                      for (final w in staffWarnings) PopupMenuItem(value: w, child: Text('Flag as $w')),
                       if (r['warning'] != null) const PopupMenuItem(value: '', child: Text('Remove warning')),
                     ]),
-                    leading: const Icon(Icons.flag), title: Text('${r['e164']}'), subtitle: Text('${r['reason']}\n${DateTime.fromMillisecondsSinceEpoch(r['created_at']).toString().substring(0, 16)}')),
+                    leading: const Icon(Icons.flag), title: Text('${r['e164']}'), subtitle: Text('${r['reason']}${r['created_at'] == null ? '\nPlease check this number' : '\n${DateTime.fromMillisecondsSinceEpoch(r['created_at']).toString().substring(0, 16)}'}')),
             ]),
             ListView(children: [
               for (final c in _usage)

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
+import 'pick_number.dart';
 
 class LoginScreen extends StatefulWidget {
   final Api api;
@@ -40,7 +41,21 @@ class _LoginScreenState extends State<LoginScreen> {
       await widget.api.setServer(server);
       if (_own) await (await SharedPreferences.getInstance()).setString('ownServer', server);
       if (_register) {
-        await widget.api.register(_user.text.trim(), _pass.text, _country);
+        final me = await widget.api.register(_user.text.trim(), _pass.text, _country);
+        // Everybody gets one number: let them choose it. Closing the list keeps the one they got.
+        if (me.canChooseNumber && me.primary != null && mounted) {
+          try {
+            final regions = await widget.api.numberRegions();
+            if (!mounted) return;
+            final n = await pickNumber(context, widget.api, regions, title: 'Choose your number', keep: me.primary!.e164);
+            if (n != null) {
+              await widget.api.chooseNumber(n);
+              await widget.api.refreshMe();
+            }
+          } catch (e) {
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+          }
+        }
       } else {
         await widget.api.login(_user.text.trim(), _pass.text);
       }

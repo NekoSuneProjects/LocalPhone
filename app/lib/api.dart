@@ -32,10 +32,11 @@ class LpUser {
   final String role;
   final List<LpNumber> numbers;
   final int newNumberAfter; // when the number can be swapped for a new one
-  LpUser(this.id, this.username, this.displayName, this.country, this.role, this.numbers, [this.newNumberAfter = 0]);
+  LpUser(this.id, this.username, this.displayName, this.country, this.role, this.numbers, [this.newNumberAfter = 0, this.canChooseNumber = false]);
+  final bool canChooseNumber;
   bool get isStaff => role == 'staff' || role == 'admin';
   factory LpUser.fromJson(Map<String, dynamic> j) => LpUser(j['id'], j['username'], j['displayName'], j['country'], j['role'],
-      (j['numbers'] as List).map((n) => LpNumber.fromJson(n)).toList(), (j['newNumberAfter'] as num?)?.toInt() ?? 0);
+      (j['numbers'] as List).map((n) => LpNumber.fromJson(n)).toList(), (j['newNumberAfter'] as num?)?.toInt() ?? 0, j['canChooseNumber'] == true);
   LpNumber? get primary => numbers.isEmpty ? null : numbers.first;
 }
 
@@ -47,7 +48,7 @@ class DialResult {
   final String? name;
   final String? message;
   final bool verified; // a business whose name was checked
-  final String? warning; // staff flagged the number: scam | abuse
+  final String? warning; // scam | fraud | abuse (by staff) | suspected (automatic)
   final bool inCall; // they are talking to someone else right now
   DialResult(this.kind, this.e164, this.display, this.name, this.message, {this.inCall = false, this.verified = false, this.warning});
   static const inCallText = 'is already in another call. Wait, or leave a message.';
@@ -200,7 +201,10 @@ class Api {
   /// Tell the other side's app that our camera or screen is on or off.
   Future<void> callMedia(String to, String video) => _req('POST', '/api/calls/media', {'to': to, 'video': video});
   Future<void> pickup() => _req('POST', '/api/calls/pickup');
-  Future<List<Map<String, dynamic>>> suggestNumbers() async => ((await _req('GET', '/api/numbers/suggest'))['numbers'] as List).cast();
+  Future<List<Map<String, dynamic>>> suggestNumbers(String region) async => ((await _req('GET', '/api/numbers/suggest?region=${Uri.encodeQueryComponent(region)}'))['numbers'] as List).cast();
+  /// US states to choose a number from. Empty = this country only has random numbers (UK).
+  Future<List<String>> numberRegions() async => ((await _req('GET', '/api/numbers/regions'))['regions'] as List).cast();
+  Future<void> randomNumber() => _req('POST', '/api/numbers/generate', {});
   Future<void> claimNumber(String e164) => _req('POST', '/api/numbers/claim', {'e164': e164});
 
   // ---- voicemail / calls / contacts ----
@@ -232,7 +236,9 @@ class Api {
   }
   Future<void> deleteAccount(String password) => _req('POST', '/api/account/delete', {'password': password});
   /// Swap our number for a new one. The old one is gone for good.
-  Future<String> burnNumber() async => (await _req('POST', '/api/numbers/burn', {}))['display'];
+  Future<String> burnNumber(String? e164) async => (await _req('POST', '/api/numbers/burn', {if (e164 != null) 'e164': e164}))['display'];
+  /// A new account picks its number, once.
+  Future<void> chooseNumber(String e164) => _req('POST', '/api/numbers/choose', {'e164': e164});
   Future<void> flagNumber(String number, String? warning, {String note = ''}) => _req('POST', '/api/staff/flag', {'number': number, 'warning': warning, 'note': note});
   Future<void> verifyBusiness(String number, String name) => _req('POST', '/api/admin/verify', {'number': number, 'name': name});
   Future<void> releaseNumber(String e164) => _req('POST', '/api/numbers/release', {'e164': e164});
@@ -247,7 +253,11 @@ class Api {
   Future<void> adminRole(String username, String role) => _req('POST', '/api/admin/role', {'username': username, 'role': role});
   Future<void> adminExtension(String username, String ext) => _req('POST', '/api/admin/extension', {'username': username, 'extension': ext});
   Future<void> adminNumber(String action, String e164, {String? username}) => _req('POST', '/api/admin/number/$action', {'e164': e164, if (username != null) 'username': username});
-  Future<List<Map<String, dynamic>>> adminReports() async => ((await _req('GET', '/api/admin/reports'))['reports'] as List).cast();
+  /// Reports from people, with numbers found by the automatic check on top.
+  Future<List<Map<String, dynamic>>> adminReports() async {
+    final r = await _req('GET', '/api/admin/reports');
+    return [for (final s in (r['suspected'] as List? ?? const [])) {...(s as Map).cast<String, dynamic>(), 'warning': 'suspected'}, ...(r['reports'] as List).cast<Map<String, dynamic>>()];
+  }
   Future<List<Map<String, dynamic>>> adminUsage() async => ((await _req('GET', '/api/admin/usage'))['usage'] as List).cast();
   Future<Map<String, dynamic>> holdMusic() => _req('GET', '/api/admin/hold-music');
   Future<void> addHoldMusic(String name, List<int> wav) => _upload('/api/admin/hold-music?name=${Uri.encodeQueryComponent(name)}', wav, 'audio/wav');

@@ -1,6 +1,7 @@
 // Extra features: settings, contacts (support pinned), call history, typing, edit/delete/react,
 // search, thread pin/archive/mute, scheduled texts, reports, directory, support tickets,
 // Discord server lines, country migration, automatic area-code expansion.
+import { STAFF_WARNINGS } from './fraud.ts';
 import type { Db } from './db.ts';
 import type { Config } from './config.ts';
 import type { Numbering } from './numbering/numbers.ts';
@@ -21,6 +22,7 @@ export interface Helpers {
   requireUser(ctx: Ctx): UserRow;
   requireAdmin(ctx: Ctx): UserRow;
   requireStaff(ctx: Ctx): UserRow;
+  watchFraud(e164: string): void;
   requireService(ctx: Ctx): void;
   platformArgs(b: any): Linked;
   requireLinked(a: Linked): UserRow;
@@ -106,11 +108,16 @@ export function createFeatures(h: Helpers) {
     const have = new Set(numbering.plan('US').ranges.map((r) => r.id));
     const next = h.config.usAreaCodePool.find((ac) => !have.has(`US-${ac}`));
     if (!next) return null;
+    activate(next);
+    console.log(`[numbers] +1 pool over 90% full - added area code ${next}`);
+    return next;
+  };
+  /** Start giving out numbers with this +1 area code. */
+  const activate = (next: string) => {
+    if (numbering.plan('US').ranges.some((r) => r.id === `US-${next}`)) return;
     numbering.addRange('US', usRange(next));
     db.prepare("INSERT INTO kv (key, value) VALUES ('us_extra_area_codes', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify([...extraCodes(), next]));
-    console.log(`[numbers] +1 pool over 90% full - added area code ${next}`);
-    return next;
   };
 
   // ---------- scheduled texts ----------
@@ -371,11 +378,14 @@ export function createFeatures(h: Helpers) {
       h.emit({ type: 'support.message', recipientUserId: null, recipientLinked: [], data: {
         from: h.pickFrom(u, undefined), fromDisplay: numbering.display(h.pickFrom(u, undefined)), fromName: `${u.display_name} (report #${id})`,
         body: `🚩 Report against ${r.display}: ${reason}`, createdAt: Date.now(), reportId: id } });
+      h.watchFraud(r.e164);
       return { reported: true, id, tip: 'You can also block this number in Settings.' };
     }],
     ['GET', /^\/api\/admin\/reports$/, (ctx) => {
       h.requireStaff(ctx);
-      return { reports: (db.prepare('SELECT * FROM reports ORDER BY created_at DESC LIMIT 200').all() as any[]).map((r) => ({ ...r, warning: h.ownerOf(r.e164)?.warning ?? null })) };
+      return { reports: (db.prepare('SELECT * FROM reports ORDER BY created_at DESC LIMIT 200').all() as any[]).map((r) => ({ ...r, warning: h.ownerOf(r.e164)?.warning ?? null })),
+        // found by fraud.ts, nobody has checked them yet
+        suspected: db.prepare("SELECT e164, warning_note reason FROM numbers WHERE warning = 'suspected'").all() };
     }],
     // Staff warn everyone about a number. The owner can't get rid of the warning by changing numbers.
     ['POST', /^\/api\/staff\/flag$/, (ctx) => {
@@ -384,8 +394,8 @@ export function createFeatures(h: Helpers) {
       const owner = r.kind === 'internal' ? h.ownerOf(r.e164) : undefined;
       if (r.kind !== 'internal' || !owner?.user_id) throw new HttpError(400, 'Not a LocalPhone user number');
       const warning = ctx.body.warning ? String(ctx.body.warning) : null;
-      if (warning && !['scam', 'abuse'].includes(warning)) throw new HttpError(400, 'warning must be scam, abuse or empty');
-      db.prepare('UPDATE numbers SET warning = ?, warning_note = ? WHERE e164 = ?').run(warning, warning ? `${staff.username}: ${String(ctx.body.note ?? '').slice(0, 300)}` : null, r.e164);
+      if (warning && !STAFF_WARNINGS.includes(warning)) throw new HttpError(400, 'warning must be scam, fraud, abuse or empty');
+      db.prepare('UPDATE numbers SET warning = ?, cleared_at = ?, warning_note = ? WHERE e164 = ?').run(warning, warning ? null : Date.now(), warning ? `${staff.username}: ${String(ctx.body.note ?? '').slice(0, 300)}` : null, r.e164);
       console.log(`[staff] ${staff.username} ${warning ? `flagged ${r.e164} as ${warning}` : `removed the warning from ${r.e164}`}`);
       return { e164: r.e164, warning };
     }],
@@ -482,7 +492,7 @@ export function createFeatures(h: Helpers) {
     }],
   ];
 
-  return { routes, filterEvent, afterDirectMessage, openTicket, maybeExpand, processScheduled, settingsFor };
+  return { routes, filterEvent, afterDirectMessage, openTicket, maybeExpand, activate, processScheduled, settingsFor };
 }
 
 export type Features = ReturnType<typeof createFeatures>;

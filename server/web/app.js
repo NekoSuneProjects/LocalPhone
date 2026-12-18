@@ -15,8 +15,8 @@ function pretty(e164) {
 }
 const nameOf = (n) => names.get(n) || pretty(n);
 const trust = new Map(); // number -> what the server knows: checked business, or a warning from staff
-const WARN = { scam: 'Scam warning: LocalPhone staff flagged this number. Never share codes, passwords or money.', abuse: 'Abuse warning: LocalPhone staff flagged this number.' };
-const badged = (n) => { const t = trust.get(n); return t?.warning ? `⚠️ ${nameOf(n)} (${t.warning} warning)` : t?.verified ? `✔ ${t.name} (verified business)` : nameOf(n); };
+const WARN = { scam: 'Scam warning: LocalPhone staff flagged this number. Never share codes, passwords or money.', fraud: 'Fraud warning: LocalPhone staff flagged this number. Never share codes, passwords or money.', suspected: 'Possible scam: this number behaves like a scammer. Staff have not checked it yet. Never share codes, passwords or money.', abuse: 'Abuse warning: LocalPhone staff flagged this number.' };
+const badged = (n) => { const t = trust.get(n); return t?.warning ? `⚠️ ${nameOf(n)} (${t.warning === 'suspected' ? 'possible scam' : t.warning + ' warning'})` : t?.verified ? `✔ ${t.name} (verified business)` : nameOf(n); };
 async function lookUp(n) {
   trust.set(n, await api('POST', '/api/dial/check', { input: n }));
   if (peer === n) { $('peer').textContent = badged(n); updateSave(); }
@@ -212,17 +212,50 @@ $('login').onsubmit = async (ev) => {
     const r = await api('POST', registering ? '/api/register' : '/api/login', { username: $('u').value.trim(), password: $('p').value, ...(registering ? { country: $('country').value } : {}) });
     token = r.token; localStorage.setItem('lp.token', token); $('lerr').textContent = ''; $('p').value = '';
     await show();
-  } catch (e) { $('lerr').textContent = e.message; }
+    // A new US account chooses its number. Closing the list keeps the random one.
+    if (registering && me.canChooseNumber) {
+      const pick = await pickNumber('Choose your number', (await api('GET', '/api/numbers/regions')).regions, me.numbers[0].e164);
+      if (pick) { await api('POST', '/api/numbers/choose', { e164: pick }); location.reload(); }
+    }
+  } catch (e) { if (me) alertBox(e.message); else $('lerr').textContent = e.message; }
 };
 $('out').onclick = logout;
+/** Choose a US state, then a free number there. Null = cancelled. */
+async function pickNumber(title, regions, keep) {
+  const box = el('dialog', { ariaLabel: title }), list = el('div', { className: 'keys', style: 'max-height:55vh;overflow:auto' });
+  const choice = new Promise((done) => {
+    const option = (text, onclick) => el('button', { className: 'ghost', textContent: text, onclick });
+    const choose = (e164) => { done(e164); box.close(); };
+    const fail = (e) => alertBox(e.message);
+    const states = () => { more.hidden = back.hidden = true; list.replaceChildren(...regions.map((r) => option('📍 ' + r, () => numbersIn(r).catch(fail)))); };
+    const numbersIn = async (region) => {
+      const { numbers } = await api('GET', '/api/numbers/suggest?region=' + encodeURIComponent(region));
+      list.replaceChildren(...(numbers.length ? numbers.map((n) => option(n.display, () => choose(n.e164))) : [el('p', { textContent: 'No free numbers left here. Choose another state.' })]));
+      more.hidden = back.hidden = false;
+      more.onclick = () => numbersIn(region).catch(fail);
+    };
+    const more = option('🔄 Show other numbers'), back = option('← Choose another state', states);
+    states();
+    box.append(el('h2', { textContent: title }), list, more, back,
+      el('button', { className: 'ghost', textContent: keep ? `Keep ${pretty(keep)}` : 'Cancel', onclick: () => box.close() }));
+    box.onclose = () => { done(null); box.remove(); };
+  });
+  document.body.append(box);
+  box.showModal();
+  return choice;
+}
 $('burnBtn').onclick = async () => {
   const days = Math.ceil((me.newNumberAfter - Date.now()) / 86400_000);
   if (days > 0) return alertBox(`You can get another new number in ${days} day${days === 1 ? '' : 's'}.`);
   if (!confirm(`Burn ${pretty(me.numbers[0]?.e164 || '')} and get a new number?\n\nThe old number stops working for good: you can never use it again, and its texts, calls, groups and voicemail are gone for you. Your contacts stay. You can do this once every 30 days.`)) return;
-  try { const r = await api('POST', '/api/numbers/burn', {}); alert(`Your new number: ${r.display}`); location.reload(); } catch (e) { alertBox(e.message); }
+  try {
+    const { regions } = await api('GET', '/api/numbers/regions'); // none = always a random number (UK)
+    const pick = regions.length ? await pickNumber('Choose your new number', regions) : null;
+    if (regions.length && !pick) return;
+    const r = await api('POST', '/api/numbers/burn', pick ? { e164: pick } : {}); alert(`Your new number: ${r.display}`); location.reload(); } catch (e) { alertBox(e.message); }
 };
 $('flagBtn').onclick = async () => {
-  const w = prompt('Warn everyone about this number. Type scam or abuse. Leave empty to remove the warning.', trust.get(peer)?.warning || 'scam');
+  const w = prompt('Warn everyone about this number. Type scam, fraud or abuse. Leave empty to remove the warning.', trust.get(peer)?.warning?.replace('suspected', 'scam') || 'scam');
   if (w === null) return;
   try { await api('POST', '/api/staff/flag', { number: peer, warning: w.trim().toLowerCase() }); await lookUp(peer); } catch (e) { alertBox(e.message); }
 };
@@ -350,7 +383,12 @@ async function loadVoicemail() {
     const audio = el('audio', { controls: true, src: `/api/voicemail/${v.id}/audio?token=${encodeURIComponent(token)}`, preload: 'none' });
     audio.setAttribute('aria-label', `Voicemail from ${v.who}`);
     audio.onplay = () => api('POST', `/api/voicemail/${v.id}/heard`).catch(() => {});
-    return el('div', { className: 'm' }, el('b', { textContent: `${v.who} · ${v.duration_s}s` }), el('br'), audio, el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' }));
+    return el('div', { className: 'm' }, el('b', { textContent: `${v.who} · ${v.duration_s}s` }), el('br'), audio, el('button', { className: 'ghost', textContent: '🗑️ Delete', ariaLabel: `Delete voicemail from ${v.who}`, onclick: async (e) => {
+      const button = e.currentTarget;
+      if (!confirm(`Delete this voicemail from ${v.who}?`)) return;
+      button.disabled = true;
+      try { await api('POST', `/api/voicemail/${v.id}/delete`); await loadVoicemail(); } catch (x) { button.disabled = false; alertBox(x.message); }
+    } }), el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' }));
   });
 }
 $('vmBtn').onclick = () => { setView('voicemail', 'Voicemail'); $('peer').focus(); loadVoicemail().catch((e) => alertBox(e.message)); };

@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "wake" -> { StayService.wake(context, 60_000); result.success(true) }
+                    "canNotify" -> result.success(context.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
                     "notify" -> { StayService.notify(context, call.argument<String>("title") ?: "LocalPhone", call.argument<String>("text") ?: ""); result.success(true) }
                     else -> result.notImplemented()
                 }

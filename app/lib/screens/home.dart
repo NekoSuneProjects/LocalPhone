@@ -55,7 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (type == 'sync') return _reload(d['what'] as String? ?? 'all');
       if (type == 'call.media') return widget.sip.remoteVideo((d['from'] as String).replaceFirst('+', ''), d['video'] != 'off');
       if (type == 'call.incoming' || type == 'call.answered') _reload('calls');
-      if (type == 'call.incoming') { PushService.ring({...d, if (widget.api.contactFor('${d['from']}') != null && !'${d['fromName']}'.startsWith('⚠️')) 'fromName': widget.api.nameOf('${d['from']}')}).catchError((_) {}); return; } // app on screen: the SIP connection handles ringing
+      if (type == 'call.incoming') { PushService.ring(<String, dynamic>{...d, if (widget.api.contactFor('${d['from']}') != null && !'${d['fromName']}'.startsWith('⚠️')) 'fromName': widget.api.nameOf('${d['from']}')}).ignore(); return; } // app on screen: the SIP connection handles ringing
       // Answered on another device, or the caller gave up: stop ringing here.
       if ((type == 'call.answered' || type == 'call.missed') && widget.sip.current == null) PushService.callEnded().catchError((_) {});
       if (type == 'call.answered') return;
@@ -158,17 +158,26 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _onSip() {
+  Future<void> _onSip() async {
     if (!mounted) return;
     setState(() {});
     final c = widget.sip.current;
+    if (c?.connectedAt != null) PushService.connected();
     if (c == null || _callOpen) return;
     _callOpen = true;
     if (c.incoming) {
       c.title = widget.api.contactFor('+${c.number}')?['name'] as String? ?? c.title;
       DesktopTray.showWindow();
     }
-    Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallScreen(sip: widget.sip, api: widget.api, silent: _dnd))).then((_) {
+    // App not on screen: a pop-up shows who is calling, and it rings instead of us.
+    final popup = c.incoming && await PushService.ring({'from': '+${c.number}', 'fromName': c.title, 'fromDisplay': widget.api.pretty('+${c.number}')});
+    if (!mounted) return;
+    if (widget.sip.current == null) { // the caller gave up meanwhile
+      _callOpen = false;
+      PushService.callEnded().ignore();
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => CallScreen(sip: widget.sip, api: widget.api, silent: _dnd || popup))).then((_) {
       _callOpen = false;
       PushService.callEnded();
       _contactsKey.currentState?.reload();
