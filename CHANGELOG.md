@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+### New
+- Credits: see your balance in Settings. Nothing costs credits yet, all calls are still free
+- Android: earn credits by watching an ad, if your server has this switched on. Ads only play when you ask for one
+
 ## 1.0.1
 
 ### New

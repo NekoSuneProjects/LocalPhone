@@ -16,6 +16,8 @@ env:
   FLUTTER_VERSION: 3.38.9
   # Settings > Secrets and variables > Actions > Variables: the server your app should start with
   LOCALPHONE_URL: ${{ vars.LOCALPHONE_URL }}
+  # Your AdMob app id (ca-app-pub-...~...), for ads in the Android app
+  ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
   BUILD: ${{ github.run_number }}
 
 jobs:

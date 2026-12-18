@@ -61,6 +61,11 @@ class _AdminScreenState extends State<AdminScreen> {
           if (n == null || n.isEmpty) return;
           await widget.api.adminNumber('assign', n, username: name);
         }
+        if (a == 'credits') {
+          final n = int.tryParse(await _ask('Give credits to $name', 'How many? (-10 takes 10 away)') ?? '');
+          if (n == null) return;
+          await widget.api.adminCredits(name, n);
+        }
         if (a.startsWith('flag:')) {
           final p = a.split(':');
           await widget.api.flagNumber(p[2], p[1].isEmpty ? null : p[1]);
@@ -111,6 +116,7 @@ class _AdminScreenState extends State<AdminScreen> {
                     itemBuilder: (_) => [
                       for (final r in ['user', 'staff', 'admin']) if (r != u['role']) PopupMenuItem(value: 'role:$r', child: Text('Make $r')),
                       const PopupMenuItem(value: 'ext', child: Text('Set extension')),
+                      const PopupMenuItem(value: 'credits', child: Text('Give credits')),
                       const PopupMenuItem(value: 'assign', child: Text('Assign number')),
                       if ((u['numbers'] as List).isNotEmpty) PopupMenuItem(value: 'verify:${u['numbers'][0]['e164']}', child: const Text('Verify business name')),
                       for (final n in u['numbers'] as List) ...[

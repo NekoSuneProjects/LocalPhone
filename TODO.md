@@ -133,6 +133,23 @@ Using more than one number:
 - [ ] Burning works for each number, with its own 30 days
 - [ ] The same on Windows, Linux, Android and the website
 
+## 1h. Credits
+Credits are earned with ads (slow) or bought (fast). Nothing costs credits yet: **all calls are still free.**
+
+- [x] Credits for each account, with a history. Admins can give or take credits
+- [x] Rewarded ads in the Android app (AdMob). Google confirms each ad to the server, so credits cannot be faked
+- [x] Set the credits per ad and the ads per day (`LOCALPHONE_AD_CREDITS`, `LOCALPHONE_ADS_PER_DAY`)
+- [ ] Create the AdMob account and switch on real ads (steps in `app/README.md`)
+- [ ] Put the app in an app store: AdMob shows only a few ads in apps that are not in one
+- [ ] Privacy policy that mentions the ads
+- [ ] Buy credits (top up). Inside a Google Play app this has to use Google Play's payment system in most cases
+- [ ] Calls inside your own area stay free: USA and Canada to USA and Canada, UK to UK
+- [ ] Calls to other countries cost credits per minute: set the prices, show the price before the call, warn when credits run low, end the call at zero
+- [ ] Voicemail, Support, the echo test and texts stay free
+- [ ] Tell people before this starts
+
+Rule from AdMob: credits must never be money. People cannot send them to each other or get them paid out.
+
 ## 1d. Block emergency numbers
 LocalPhone **cannot** reach real emergency services, so these numbers must never connect to anything (not even internal lines).
 - [x] Hard-coded blocklist (server dialplan **and** app dialer, both checked):

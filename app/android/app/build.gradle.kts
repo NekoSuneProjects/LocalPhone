@@ -36,6 +36,8 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Your AdMob app id (with ~). Without one: Google's public practice id, so the app can start.
+        manifestPlaceholders["admobAppId"] = System.getenv("ADMOB_APP_ID")?.ifBlank { null } ?: "ca-app-pub-3940256099942544~3347511713"
     }
 
     signingConfigs {

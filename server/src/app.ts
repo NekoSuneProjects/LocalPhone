@@ -14,6 +14,7 @@ import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts'
 import { RateLimiter } from './ratelimit.ts';
 import { transcribe } from './transcribe.ts';
 import { validateRich } from './rich.ts';
+import { Credits } from './credits.ts';
 import { US_REGIONS } from './numbering/states.ts';
 import { suspicious, WARNING_LABEL } from './fraud.ts';
 import { cleanName, createFeatures } from './features.ts';
@@ -244,6 +245,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const sync = (userId: number | null | undefined, what: 'messages' | 'calls' | 'contacts' | 'voicemail' | 'settings' | 'account') => {
     if (userId) emit({ type: 'sync', recipientUserId: userId, recipientLinked: [], data: { what } });
   };
+  const credits = new Credits(db, { unit: config.admobRewardedUnit ?? '', credits: config.adCredits ?? 2, perDay: config.adsPerDay ?? 10, keysUrl: config.admobKeysUrl });
   const push = new Push(db, config.fcmServiceAccount ?? '', config.fcmBase);
   bus.on('event', (ev: LpEvent) => {
     if (!ev.recipientUserId || !push.enabled) return;
@@ -457,6 +459,33 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
   const routes: [string, RegExp, Handler][] = [
     ['GET', /^\/api\/health$/, () => ({ ok: true })],
+
+    // ---- credits ----
+    ['GET', /^\/api\/credits$/, (ctx) => credits.info(requireUser(ctx).id)],
+    // Google calls this when somebody watched an ad to the end. Its signature is the login.
+    ['GET', /^\/api\/ads\/admob$/, async (ctx) => {
+      const r = await credits.googleSays(ctx.url.search.slice(1));
+      if (!r) throw new HttpError(403, 'Not signed by Google');
+      return { ok: true, credited: r.userId !== null };
+    }],
+    // Practice ads have no message from Google, so here the app says it. Off as soon as a real ad unit is set.
+    ['POST', /^\/api\/credits\/test-reward$/, (ctx) => {
+      const u = requireUser(ctx);
+      if (!credits.test) throw new HttpError(403, 'Practice ads are off');
+      if (!credits.rewardAd(u.id, `test:${u.id}:${Date.now()}`)) throw new HttpError(409, 'No more ads today');
+      return credits.info(u.id);
+    }],
+    ['POST', /^\/api\/admin\/credits$/, (ctx) => {
+      const admin = requireAdmin(ctx);
+      const t = db.prepare('SELECT id FROM users WHERE username = ?').get(String(ctx.body.username ?? '')) as { id: number } | undefined;
+      const amount = Number(ctx.body.amount);
+      if (!t) throw new HttpError(404, 'User not found');
+      if (!Number.isInteger(amount) || !amount || Math.abs(amount) > 100_000) throw new HttpError(400, 'amount must be a whole number up to 100000 (negative takes credits away)');
+      if (credits.balance(t.id) + amount < 0) throw new HttpError(400, 'They do not have that many credits');
+      credits.add(t.id, amount, 'admin', null, String(ctx.body.note ?? '').slice(0, 200) || null);
+      console.log(`[credits] ${admin.username} gave ${amount} credits to ${ctx.body.username}`);
+      return { balance: credits.balance(t.id) };
+    }],
 
     ['GET', /^\/api\/plans$/, () => ({
       defaultCountry: numbering.defaultCountry,

@@ -5,6 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { createServer } from 'node:http';
+import { Credits } from '../src/credits.ts';
 import { createApp } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import { openDb } from '../src/db.ts';
@@ -504,4 +507,37 @@ test('US numbers are chosen by state, UK numbers are always random', async () =>
   assert.equal((await call('POST', '/api/numbers/burn', { e164: dc[1].e164 }, r.token)).status, 403);
   const fresh = await call('POST', '/api/numbers/burn', {}, r.token);
   assert.ok(fresh.status === 200 && fresh.data.e164.startsWith('+44'));
+});
+
+test('credits: only ads confirmed by Google count, once each, with a daily limit', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const google = createServer((_q, r) => r.end(JSON.stringify({ keys: [{ keyId: 7, pem: publicKey.export({ type: 'spki', format: 'pem' }) }] })));
+  await new Promise<void>((r) => google.listen(0, '127.0.0.1', r));
+  const store = openDb(':memory:');
+  const uid = Number(store.prepare("INSERT INTO users (username, display_name, pass_hash, country, created_at) VALUES ('ad', 'Ad', 'x', 'US', 1)").run().lastInsertRowid);
+  const c = new Credits(store, { unit: 'ca-app-pub-1/789', credits: 2, perDay: 3, keysUrl: `http://127.0.0.1:${(google.address() as AddressInfo).port}/` });
+  const signed = (tx: string, user = String(uid), unit = '789', key = privateKey, decoded = false) => {
+    const q = `ad_network=5&ad_unit=${unit}&reward_amount=1&reward_item=My%20Credits&timestamp=${Date.now()}&transaction_id=${tx}&user_id=${user}`;
+    return `${q}&signature=${sign('sha256', Buffer.from(decoded ? decodeURIComponent(q) : q), key).toString('base64url')}&key_id=7`;
+  };
+  assert.deepEqual(await c.googleSays(signed('a1')), { userId: uid });
+  assert.deepEqual(await c.googleSays(signed('a1')), { userId: null }, 'the same ad counts once');
+  assert.deepEqual(await c.googleSays(signed('a2', undefined, undefined, undefined, true)), { userId: uid });
+  assert.equal(await c.googleSays(signed('a3', undefined, undefined, generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey)), null, 'forged');
+  assert.equal(await c.googleSays(signed('a3').replace('a3', 'a4')), null, 'changed');
+  assert.deepEqual(await c.googleSays(signed('a5', undefined, '111')), { userId: null }, 'somebody else\'s ad');
+  assert.deepEqual(await c.googleSays(signed('a6', `${uid}%26transaction_id=zz`)), { userId: null }, 'smuggled');
+  assert.deepEqual(await c.googleSays(signed('a7')), { userId: uid });
+  assert.deepEqual(await c.googleSays(signed('a8')), { userId: null }, 'daily limit');
+  assert.deepEqual([c.balance(uid), c.info(uid).ads?.left], [6, 0]);
+  google.close();
+
+  const u = await reg('credit_user');
+  assert.equal((await call('GET', '/api/credits', undefined, u.token)).data.balance, 0);
+  assert.equal((await call('POST', '/api/credits/test-reward', {}, u.token)).status, 403);
+  assert.equal((await call('GET', '/api/ads/admob?ad_unit=1&user_id=1')).status, 403);
+  assert.equal((await call('POST', '/api/admin/credits', { username: 'credit_user', amount: 5 }, u.token)).status, 403);
+  const boss = (await call('POST', '/api/login', { username: 'boss', password: 'password123' })).data.token;
+  assert.equal((await call('POST', '/api/admin/credits', { username: 'credit_user', amount: 5 }, boss)).data.balance, 5);
+  assert.equal((await call('POST', '/api/admin/credits', { username: 'credit_user', amount: -6 }, boss)).status, 400);
 });
