@@ -1,0 +1,49 @@
+# Changelog
+
+## 1.0.0
+
+The first release of LocalPhone: your own private phone network, with apps for Windows, Linux and Android, and a website.
+
+> **LocalPhone is not a real phone service.** Numbers only work inside LocalPhone. It cannot call real phone numbers, and it **cannot call emergency services**. Use a real phone for 911, 999 or 112.
+
+### Calls
+- Voice and video calls, with camera and screen sharing you can switch on or off during the call
+- Call from the website too: no app needed. Keep the page open to be called
+- Mute, hold with music, keypad, call waiting, transfer, and joining two calls together
+- Conference rooms: everyone who dials `*3` and the same room number talks together, for example `*3100`
+- Forwarding, Do Not Disturb, blocking, speed dial, ringtones per contact, and call recording (both sides are told)
+- If someone is offline, busy or does not answer, you can leave a voicemail
+
+### Texts and contacts
+- Texts with pictures and files, groups, replies, reactions, read receipts and scheduled messages
+- Contacts are saved to your account, so they are the same in every app and on the website
+- Texts, calls and contacts update by themselves: no refreshing
+
+### Voicemail and service numbers
+- Voicemail: `*86` or hold 1. No PIN needed from your own phone
+- Support: `611` or `0`
+- Echo test, to check your sound: `*43`
+- The service numbers work in every country
+
+### Numbers
+- UK numbers look like `07700 900123`, US numbers like `(202) 555-0123`
+- All numbers come from ranges reserved for films and TV, so they never belong to a real person
+
+### Servers
+- The app connects to the LocalPhone server by itself. Use the self-host switch to connect to your own server
+- Run your own server with Docker. No paid service or outside account is needed
+- Optional: Discord, Home Assistant, Alexa and desk phones
+
+### Fixed since the test versions
+- Calls could not connect through Cloudflare or a web proxy
+- The app could show "not connected" after logging in again, so calls failed with `DESTINATION_OUT_OF_ORDER`
+- Keypad presses during a call were not sent on Windows and Linux, so voicemail did not react to them
+- Holding 1 for voicemail was shown as a call to support
+- `*86` and other service numbers did not work for UK accounts
+- Old `01632` numbers are replaced with a new number automatically. Your texts and contacts are kept
+
+### Good to know
+- Windows may show a "Windows protected your PC" message, because the installer is not signed with a paid certificate
+- Android: if you installed a test version, uninstall it first. Your texts and contacts stay on the server
+- Linux: screen sharing needs an X11 session ("Xorg" on the login screen). Wayland is not supported yet
+- Your server must be up to date for website calls, and for voicemail without a PIN
