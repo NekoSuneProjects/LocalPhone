@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, renameSync } from 'node:fs';
 import { rm, stat, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -648,6 +648,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     ['GET', /^\/api\/voicemail$/, (ctx) => {
       const mine = userNumbers(requireUser(ctx).id).map((n) => n.e164);
       if (!mine.length) return { voicemails: [] };
+      // Deleted by phone (*86)? FreeSWITCH then removed the recording. (No mailbox folder at all = we just can't see its files.)
+      for (const v of db.prepare(`SELECT id, file FROM voicemails WHERE file <> '' AND to_e164 IN (${mine.map(() => '?').join(',')})`).all(...mine) as { id: number; file: string }[]) {
+        if (!existsSync(v.file) && existsSync(dirname(v.file))) db.prepare('DELETE FROM voicemails WHERE id = ?').run(v.id);
+      }
       const rows = db.prepare(`SELECT id, from_e164, to_e164, duration_s, transcript, created_at, heard_at FROM voicemails
                                WHERE to_e164 IN (${mine.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 100`).all(...mine) as any[];
       return { voicemails: rows.map((v) => ({ ...v, fromDisplay: numbering.display(v.from_e164) })) };
@@ -1235,6 +1239,10 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       ringing.delete(to);
       if (o?.user_id) emit({ type: 'call.answered', recipientUserId: o.user_id, recipientLinked: [], data: { from: ev['variable_lp_from'] ?? '', to, voicemail: true } });
       return;
+    }
+    // Someone listened to their mailbox by phone: they may have deleted messages.
+    if (ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE' && ev['variable_voicemail_authorized'] === 'true') {
+      sync(ownerOf('+' + (ev['variable_sip_auth_username'] ?? ''))?.user_id, 'voicemail');
     }
     const callee = ev['variable_lp_to'];
     if (callee && (ev['Event-Name'] === 'CHANNEL_BRIDGE' || ev['Event-Name'] === 'CHANNEL_HANGUP_COMPLETE') && ringing.get(callee)?.uuid === ev['Unique-ID']) {

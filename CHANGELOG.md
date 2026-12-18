@@ -47,6 +47,7 @@ The first release of LocalPhone: your own private phone network, with apps for W
 - Android: calls pop up with the caller's name while the app is closed (Stay connected is now on from the start)
 - Phones stop ringing as soon as the call goes to voicemail
 - "Ring my other phones" works (DESTINATION_OUT_OF_ORDER)
+- Deleted voicemails leave the page at once, also when deleted by phone; the website has a delete button
 - Callers are told when the other person is already in another call
 - Keypad choices on the Support line work while the voice is still talking
 - `*86` and other service numbers did not work for UK accounts

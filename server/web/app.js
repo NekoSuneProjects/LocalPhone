@@ -350,7 +350,12 @@ async function loadVoicemail() {
     const audio = el('audio', { controls: true, src: `/api/voicemail/${v.id}/audio?token=${encodeURIComponent(token)}`, preload: 'none' });
     audio.setAttribute('aria-label', `Voicemail from ${v.who}`);
     audio.onplay = () => api('POST', `/api/voicemail/${v.id}/heard`).catch(() => {});
-    return el('div', { className: 'm' }, el('b', { textContent: `${v.who} · ${v.duration_s}s` }), el('br'), audio, el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' }));
+    return el('div', { className: 'm' }, el('b', { textContent: `${v.who} · ${v.duration_s}s` }), el('br'), audio, el('button', { className: 'ghost', textContent: '🗑️ Delete', ariaLabel: `Delete voicemail from ${v.who}`, onclick: async (e) => {
+      const button = e.currentTarget;
+      if (!confirm(`Delete this voicemail from ${v.who}?`)) return;
+      button.disabled = true;
+      try { await api('POST', `/api/voicemail/${v.id}/delete`); await loadVoicemail(); } catch (x) { button.disabled = false; alertBox(x.message); }
+    } }), el('div', { textContent: v.transcript ? `"${v.transcript}"` : '' }));
   });
 }
 $('vmBtn').onclick = () => { setView('voicemail', 'Voicemail'); $('peer').focus(); loadVoicemail().catch((e) => alertBox(e.message)); };

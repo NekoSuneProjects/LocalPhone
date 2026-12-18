@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../src/app.ts';
@@ -430,4 +430,17 @@ test('phones stop ringing when the call goes to voicemail', async () => {
   while (!text.includes('call.answered')) text += new TextDecoder().decode((await body.read()).value);
   assert.ok(text.includes('"voicemail":true'));
   stream.abort();
+});
+
+test('a voicemail deleted by phone leaves the page too', async () => {
+  const [a, b] = [await reg('vmdel_a'), await reg('vmdel_b')];
+  const box = mkdtempSync(join(tmpdir(), 'lpbox-'));
+  const leave = (file: string) => app.handleFsEvent({ 'Event-Subclass': 'vm::maintenance', 'VM-Action': 'leave-message', 'VM-User': a.num.slice(1), 'VM-Caller-ID-Number': b.num.slice(1), 'VM-Message-Len': '3', 'VM-File-Path': file });
+  const list = async () => (await call('GET', '/api/voicemail', undefined, a.token)).data.voicemails.length;
+  const keep = join(box, 'msg_1.wav'), gone = join(box, 'msg_2.wav');
+  for (const f of [keep, gone]) { writeFileSync(f, wav()); leave(f); }
+  leave('/mailbox/we/cannot/see/msg_3.wav');
+  assert.equal(await list(), 3);
+  rmSync(gone);
+  assert.equal(await list(), 2);
 });
