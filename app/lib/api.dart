@@ -114,11 +114,28 @@ class Api {
 
   String nameOf(String e164) => contactFor(e164)?['name'] as String? ?? pretty(e164);
 
+  /// One connection for all requests: opening a new secure one takes up to half a second each time.
+  http.Client _web = http.Client();
+  DateTime _webUsed = DateTime(0);
+
+  /// After a pause (or sleep) the connection may be dead without us knowing: start a new one.
+  http.Client get _client {
+    final now = DateTime.now();
+    if (now.difference(_webUsed) > const Duration(seconds: 12)) _web = http.Client();
+    _webUsed = now;
+    return _web;
+  }
+
+  /// The user is about to call: connect now, so the call itself starts faster.
+  void warmUp() {
+    if (DateTime.now().difference(_webUsed) > const Duration(seconds: 8)) _req('GET', '/api/health').ignore();
+  }
+
   Future<Map<String, dynamic>> _req(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');
     final http.Response res;
     try {
-      res = await (method == 'GET' ? http.get(uri, headers: _headers) : http.post(uri, headers: _headers, body: jsonEncode(body ?? {}))).timeout(const Duration(seconds: 20));
+      res = await (method == 'GET' ? _client.get(uri, headers: _headers) : _client.post(uri, headers: _headers, body: jsonEncode(body ?? {}))).timeout(const Duration(seconds: 20));
     } catch (_) {
       throw ApiException(0, "Can't reach the LocalPhone server. Check your connection and the server address.", const {});
     }

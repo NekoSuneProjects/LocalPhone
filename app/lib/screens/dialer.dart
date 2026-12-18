@@ -26,6 +26,7 @@ class _DialerScreenState extends State<DialerScreen> {
 
   void _press(String k) {
     Sounds.dtmf(k);
+    widget.api.warmUp();
     setState(() => _number += k);
   }
 

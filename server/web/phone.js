@@ -126,9 +126,16 @@ const Phone = (() => {
     const s = c.session;
     s.on('peerconnection', ({ peerconnection }) => wire(c, peerconnection));
     if (s.connection) wire(c, s.connection);
-    // Don't wait long for slow network routes: two seconds is enough to find the relay.
+    // Don't wait for slow network routes: send the call as soon as our internet address is known for every line (sound and
+    // video each need their own, FreeSWITCH doesn't bundle them), or after a second.
     let go = null;
-    s.on('icecandidate', ({ ready: send }) => { go ??= setTimeout(send, 2000); });
+    const reachable = new Set();
+    s.on('icecandidate', ({ candidate, ready: send }) => {
+      go ??= setTimeout(send, 1000);
+      if (!/ typ (srflx|relay)/.test(candidate?.candidate || '')) return;
+      reachable.add(candidate.sdpMLineIndex);
+      if (reachable.size >= s.connection.getTransceivers().filter((t) => !t.stopped).length) setTimeout(send, 60);
+    });
     s.on('progress', ({ originator, response }) => { if (originator === 'remote' && !c.at) { c.ringing = true; if (!response?.body) ring('out'); draw(); } });
     const connected = () => {
       if (c.at) return;

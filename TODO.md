@@ -61,8 +61,7 @@ Admins can switch the network's number format in the config; users may also pick
   |---|---|---|---|
   | US/Canada | +1 | `(AAA) 555-0100`–`0199` | `+1 (AAA) 555-01XX` |
   | UK | +44 | London `020 7946 0000`–`0999`, mobile `07700 900000`–`900999`, also `0113 496 0xxx`, `0161 496 0xxx` and other cities, `0306 999 0xxx`, `0808 157 0xxx` (`01632` retired: not a real area) | `+44 7700 900XXX` |
-  | Australia | +61 | ACMA fictional ranges (check the current list) | `+61 ...` |
-  | Others | +XX | Research the regulator's fiction range; **if none exists, don't enable the country** (or use an obviously fake internal prefix) | |
+  | More countries | | See **1f** | |
 - [x] UK support line: `+44 7700 900000` (reserved) + short code `150`/`0`
 - [x] Per-country emergency blocklists merged with the global list (UK: 999, 112, 111, 101, 105, 116xxx; AU: 000, 112, 106; EU: 112, 116xxx)
 - [x] Number generator (1c) uses the selected plan's ranges + uniqueness check
@@ -72,6 +71,45 @@ Admins can switch the network's number format in the config; users may also pick
 - [x] (/api/admin/migrate-country) Migration: switching the default country doesn't change existing numbers; an admin tool can bulk-assign new-format numbers + keep the old ones as aliases
 - [x] App setting: display format (international `+44 7700 900123` vs local `07700 900123`)
 - [x] Dialing local format (`07700 900123`) auto-expands using the user's own country
+
+## 1f. More countries and regions
+Goal: people can pick a number from their own country, and **every call and text between all countries stays free**, because it never leaves LocalPhone.
+
+**Rule:** only add a country if its numbers are officially set aside for films and TV. Otherwise somebody could get a number that belongs to a real person.
+
+Countries to add (numbers without the leading 0, as used after the country code):
+- [ ] 🇫🇷 **France +33** (60,000 numbers): `1 99 00 xx xx`, `2 61 91 xx xx`, `3 53 01 xx xx`, `4 65 71 xx xx`, `5 36 49 xx xx`, mobile `6 39 98 xx xx`. Confirmed: [Arcep decision 2018-0881](https://www.arcep.fr/uploads/tx_gsavis/18-0881.pdf)
+- [ ] 🇩🇪 **Germany +49** (5,200 numbers): Berlin `30 23125 xxx`, Frankfurt `69 90009 xxx`, Hamburg `40 66969 xxx`, Cologne `221 4710 xxx`, Munich `89 99998 xxx`, mobile `171 39200 xx` and `176 040690 xx`. Confirmed: [Bundesnetzagentur](https://www.bundesnetzagentur.de/DE/Fachthemen/Telekommunikation/Nummerierung/DramaNumbers/artikel.html)
+- [ ] 🇦🇺 **Australia +61** (80,000 numbers): `2`, `3`, `7` or `8`, then `5550 xxxx` or `7010 xxxx`. Mobiles are only about 30 single numbers (`491 570 006` and others): keep those for admins. Check first: [ACMA list](https://www.acma.gov.au/phone-numbers-use-tv-shows-films-and-creative-works)
+- [ ] 🇮🇪 **Ireland +353** (101,000 numbers): `20 91x xxxx`, mobile `89 011 0xxx`. Check first with ComReg ("Numbers for Drama Use")
+- [ ] 🇸🇪 **Sweden +46** (495 numbers, the smallest): mobile `70 174 06 05` to `06 99`, Gothenburg `31 390 06 xx`, Malmö `40 628 04 xx`, Stockholm `8 465 004 xx`, `980 319 2xx` (only `200` to `299`). Check first with PTS
+- [ ] 🇨🇦 **Canada +1**: already works with the US plan (`555-01xx` is reserved in Canada too). Add Canadian area codes (416, 514, 604, ...), a Canadian flag, and "Canada" as its own choice at sign-up
+
+"Check first" = the numbers come from [Wikipedia's list](https://en.wikipedia.org/wiki/Fictitious_telephone_number) and still have to be compared with the regulator's own list.
+
+Not possible with real-looking numbers:
+- [ ] South Korea: has film numbers, but only for cinema films. Don't use them
+- [ ] All other countries (Spain, Italy, Netherlands, Poland, Japan, India, Brazil, New Zealand, ...): no reserved numbers found yet. Search again before adding one
+- [ ] For those: a "LocalPhone World" number that can't be mistaken for a real one. People choose their country, flag, language and ringing sound, and get a number from this pool
+
+For each new country:
+- [ ] Number format, support line, echo line and short codes (`*86`, `*43`, `611` and `0` already work everywhere)
+- [ ] Emergency and helpline codes **before** switching it on, checked against an official list. France: 15, 17, 18, 112, 114, 115, 119, 191, 196. Germany: 110, 112, 116117. Australia: 000, 106, 112. Ireland: 112, 999. Sweden: 112, 11414, 1177. All EU countries: 116xxx
+- [ ] Keep enough numbers: France, Germany and Sweden have no area codes to add later, so warn admins when a country is 90% full
+- [ ] Test calls and texts to and from every other country, dialed as `+33...`, `0033...`, `33...` and the local way
+
+Features for regions:
+- [ ] Choose country and city when signing up, with the flag and how many numbers are free
+- [ ] Own ringing, busy and "not in service" sounds for each country
+- [ ] App, website and voice prompts in French, German, Swedish and more
+- [ ] Voicemail and support menu in the caller's language
+- [ ] Admins choose which countries are on, in the app instead of in `.env`
+- [ ] Show "Free LocalPhone call" when dialing another country, so nobody worries about the cost
+- [ ] Show the other person's local time before calling ("It is 03:12 there")
+
+Always free (keep it this way):
+- [x] No prices, credit, top-ups or paid numbers anywhere; calls between countries are internal
+- [ ] Say it in the app, on the website and in the README: calls, video calls, texts and voicemail between LocalPhone users are free. (Internet or mobile data from your own provider can still cost money)
 
 ## 1d. Block emergency numbers
 LocalPhone **cannot** reach real emergency services, so these numbers must never connect to anything (not even internal lines).
@@ -312,7 +350,7 @@ Live test with two phones/PCs, on different networks (Wi-Fi and mobile data):
 
 Open on purpose:
 - [ ] GIF picker (needs an API key from a GIF service; GIFs can be attached as files)
-- [ ] Australia +61 (check ACMA's current list first: https://www.acma.gov.au/phone-numbers-use-tv-shows-films-and-creative-works)
+- [ ] More countries: France, Germany, Australia, Ireland, Sweden (see 1f)
 - [ ] Opus end to end for Discord calls (G.711 today), forced SRTP for desk phones
 - [ ] Screen share on Linux Wayland (the WebRTC library only captures X11 today), sharing the computer's sound
 - [ ] iOS / macOS
