@@ -15,14 +15,14 @@ async function open(name, token) {
   let p; for (let i = 0; i < 60 && !p; i++) { await sleep(300); p = await fetch(`http://127.0.0.1:${cport}/json`).then((r) => r.json()).then((l) => l.find((x) => x.type === 'page')).catch(() => null); }
   const ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r) => { ws.onopen = r; });
   let id = 0; const logs = []; const wait = new Map();
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) wait.get(m.id)(m.result); if (m.method === 'Log.entryAdded') logs.push(m.params.entry.text + ' ' + (m.params.entry.url || '')); if (m.method === 'Network.webSocketFrameSent' || m.method === 'Network.webSocketFrameReceived') logs.push(m.method.slice(21) + ' ' + m.params.response.payloadData.slice(0, 500)); if ((m.method || '').startsWith?.('Network.webSocket') && m.params.errorMessage) logs.push(m.params.errorMessage); if (m.method === 'Runtime.exceptionThrown') console.log('SCRIPT ERROR', name, m.params.exceptionDetails.exception?.description); };
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) wait.get(m.id)(m.result); if (m.method === 'Log.entryAdded') logs.push(m.params.entry.text + ' ' + (m.params.entry.url || '')); if (m.method === 'Network.webSocketFrameSent' || m.method === 'Network.webSocketFrameReceived') logs.push(m.method.slice(21) + ' ' + m.params.response.payloadData.slice(0, 700)); if ((m.method || '').startsWith?.('Network.webSocket') && m.params.errorMessage) logs.push(m.params.errorMessage); if (m.method === 'Runtime.exceptionThrown') console.log('SCRIPT ERROR', name, m.params.exceptionDetails.exception?.description); };
   const cdp = (method, params = {}) => new Promise((r) => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
   const js = async (x) => { const r = await cdp('Runtime.evaluate', { expression: x, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.exceptionDetails) console.log('JS', name, x, r.exceptionDetails.exception?.description); return r.result?.value; };
   const until = async (what, x, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(x)) { console.log(`ok   ${name}: ${what} (${Date.now() - t0} ms)`); return true; } await sleep(40); } ok = false; console.log('FAIL', name, what, '|', await js(`$('cState').textContent + ' / ' + $('cNote').textContent`)); return false; };
   await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('Network.enable'); await cdp('Page.enable'); await cdp('Page.navigate', { url: base }); await sleep(1000);
   await js(`localStorage.setItem('lp.token', ${JSON.stringify(token)}); location.reload(); 1`); await sleep(1500);
   if (!await until('ready for calls', `$('phState').textContent.includes('Ready')`)) { console.log('PAGE', await js(`$('phState').textContent + ' | ' + $('me').textContent + ' | ' + location.href + ' | secure ' + isSecureContext`), '| log', logs.slice(-25).join('\n')); process.exit(1); }
-  return { js, until };
+  return { js, until, logs };
 }
 const chan = async (what, re, ms = 15000) => { const t0 = Date.now(); let o = ''; while (Date.now() - t0 < ms) { o = fscli('show channels'); if (re.test(o)) return console.log(`ok   server: ${what} (${Date.now() - t0} ms)`); await sleep(200); } ok = false; console.log('FAIL server', what, o); };
 const peak = `(async () => { const el = $('raudio'); if (!el.srcObject) return 0; const c = new AudioContext(); const an = c.createAnalyser(); c.createMediaStreamSource(el.srcObject).connect(an); const d = new Float32Array(2048); let m = 0; for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 50)); an.getFloatTimeDomainData(d); for (const v of d) m = Math.max(m, Math.abs(v)); } c.close(); return m > 0.01; })()`;
@@ -32,7 +32,7 @@ const key = (p, k) => p.js(`$('cPad').click(); [...document.querySelectorAll('#c
 const end = async (p) => { await p.js(`$('cEnd').click(); 1`); await p.until('call ended', `$('cMain').hidden`); await sleep(1500); };
 for (let i = 0; i < 2; i++) {
   await A.js(`callNumber('${u[1].n}'); 1`); await B.until('RINGS after pressing Call', `$('cState').textContent === 'Incoming call'`);
-  if (!i) await end(A);
+  if (!i) { const n = B.logs.length; await end(A); if (!await B.until('stops ringing when the caller hangs up', `$('cMain').hidden`, 6000)) { console.log('BLOG', B.logs.slice(Math.max(0, n - 4)).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); console.log('BLOG A', A.logs.slice(-12).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); } }
 }
 await B.js(`$('cAnswer').click(); 1`);
 for (const p of [A, B]) { await p.until('in a call', `$('cState').textContent === 'In a call'`); await p.until('hears the other side', peak); }
