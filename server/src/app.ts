@@ -14,6 +14,8 @@ import { hashPassword, verifyPassword, signToken, verifyToken } from './auth.ts'
 import { RateLimiter } from './ratelimit.ts';
 import { transcribe } from './transcribe.ts';
 import { validateRich } from './rich.ts';
+import { US_REGIONS } from './numbering/states.ts';
+import { suspicious, WARNING_LABEL } from './fraud.ts';
 import { cleanName, createFeatures } from './features.ts';
 import type { Features } from './features.ts';
 import { isDnd } from './settings.ts';
@@ -124,7 +126,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const BURN_WAIT_MS = 30 * 86400_000;
   const publicUser = (u: UserRow) => ({
     id: u.id, username: u.username, displayName: u.display_name, country: u.country, role: u.role, extension: (u as any).extension ?? null, numbers: userNumbers(u.id),
-    verifiedName: (u as any).verified_name ?? null, newNumberAfter: ((u as any).burned_at ?? -BURN_WAIT_MS) + BURN_WAIT_MS,
+    canChooseNumber: !(u as any).chose_number && homeOf(u) === 'US', verifiedName: (u as any).verified_name ?? null, newNumberAfter: ((u as any).burned_at ?? -BURN_WAIT_MS) + BURN_WAIT_MS,
   });
 
   /** STUN + short-lived TURN credentials (coturn --use-auth-secret REST scheme). */
@@ -207,7 +209,17 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   };
   replaceRetired();
 
-  const UNDER_REVIEW = 'This number has a warning from LocalPhone staff, so it cannot be changed. Contact Support (611).';
+  const UNDER_REVIEW = 'This number has a scam or abuse warning, so it cannot be changed. Contact Support (611).';
+  /** The country of somebody's number (or account, if they have none yet). */
+  const homeOf = (u: UserRow) => { const n = userNumbers(u.id)[0]; return (n && numbering.locate(n.e164)?.plan.country) ?? u.country; };
+  /** People may only pick numbers we would hand out ourselves, in their own country. Only US numbers can be picked. */
+  const assertFree = (u: UserRow, e164: string) => {
+    const loc = numbering.locate(e164);
+    if (!loc) throw new HttpError(400, 'Not a LocalPhone number');
+    if (loc.plan.country !== 'US' || homeOf(u) !== 'US') throw new HttpError(403, 'Only US numbers can be chosen. UK numbers are always random.');
+    if (numbering.isSystem(e164) || !numbering.assignable(loc.plan.country).includes(e164)) throw new HttpError(403, 'That number is reserved');
+    if (taken(e164)) throw new HttpError(409, 'Number already taken, pick another one');
+  };
   const ensureCanAdd = (userId: number) => {
     const n = (db.prepare('SELECT COUNT(*) AS n FROM numbers WHERE user_id = ?').get(userId) as { n: number }).n;
     if (n >= config.maxNumbersPerUser) throw new HttpError(409, config.maxNumbersPerUser === 1 ? 'Every account has one number. You can swap it for a new one in Settings.' : `Max ${config.maxNumbersPerUser} numbers per account`);
@@ -269,6 +281,15 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     return u;
   };
 
+  /** Looks like a scammer: warn people right away, and ask staff to check. */
+  const watchFraud = (e164: string) => {
+    const why = suspicious(db, e164);
+    if (!why) return;
+    db.prepare("UPDATE numbers SET warning = 'suspected', warning_note = ? WHERE e164 = ?").run(`automatic: ${why}`, e164);
+    console.log(`[fraud] ${e164} marked as possible scam: ${why}`);
+    emit({ type: 'support.message', recipientUserId: null, recipientLinked: [], data: { from: e164, fromDisplay: numbering.display(e164), fromName: 'Scam detection',
+      body: `🚨 ${numbering.display(e164)} (${ownerOf(e164)?.display_name ?? '?'}) is marked as a possible scam: ${why}. Please check it: flag it as scam or fraud, or remove the warning.`, createdAt: Date.now() } });
+  };
   const requireStaff = (ctx: Ctx) => {
     const u = requireUser(ctx);
     if (u.role !== 'admin' && u.role !== 'staff') throw new HttpError(403, 'Staff only');
@@ -307,7 +328,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       .run(fromE164, dest.e164, body, now, media.length ? JSON.stringify(media) : null, replyTo, opts.auto ? 1 : null, rich ? JSON.stringify(rich) : null);
     const msg = {
       id: Number(r.lastInsertRowid), from: fromE164, fromDisplay: numbering.display(fromE164),
-      fromName: staffName ? `${staffName} (Support)` : (ownerOf(fromE164)?.warning ? `⚠️ ${ownerOf(fromE164)!.warning} warning: ` : '') + ((sender && ownerOf(fromE164)?.display_name) ?? sender?.display_name ?? 'LocalPhone'),
+      fromName: staffName ? `${staffName} (Support)` : (ownerOf(fromE164)?.warning ? `⚠️ ${WARNING_LABEL[ownerOf(fromE164)!.warning!]}: ` : '') + ((sender && ownerOf(fromE164)?.display_name) ?? sender?.display_name ?? 'LocalPhone'),
       to: dest.e164, toDisplay: dest.display, body, createdAt: now, media, replyTo, auto: !!opts.auto, rich,
     };
     if (dest.kind === 'support') {
@@ -332,6 +353,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       }
     }
     sync(sender?.id, 'messages'); // the sender's other devices
+    if (sender && !opts.auto) watchFraud(fromE164);
     return { ...msg, support: dest.kind === 'support' };
   };
 
@@ -458,7 +480,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       let userId = 0;
       db.exec('BEGIN');
       try {
-        const r = db.prepare('INSERT INTO users (username, display_name, pass_hash, country, created_at) VALUES (?, ?, ?, ?, ?)')
+        const r = db.prepare('INSERT INTO users (username, display_name, pass_hash, country, created_at, chose_number) VALUES (?, ?, ?, ?, ?, 0)')
           .run(username, displayName, hashPassword(password), country, Date.now());
         userId = Number(r.lastInsertRowid);
         assignRandom(userId, country, body.area ? String(body.area) : undefined, true);
@@ -517,8 +539,23 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
 
     ['GET', /^\/api\/me$/, (ctx) => publicUser(requireUser(ctx))],
 
+    // Where can I choose a number? US: by state. Other countries hand out random numbers only.
+    ['GET', /^\/api\/numbers\/regions$/, (ctx) => {
+      const country = homeOf(requireUser(ctx));
+      return { country, regions: country === 'US' ? [...US_REGIONS].map(([name]) => name) : [] };
+    }],
+
     ['GET', /^\/api\/numbers\/suggest$/, (ctx) => {
       const u = requireUser(ctx);
+      const region = US_REGIONS.get(ctx.url.searchParams.get('region') ?? '');
+      if (region && homeOf(u) === 'US') {
+        // One number from each of a few area codes of that state, more from each if it has only a few.
+        const codes = [...region].sort(() => Math.random() - 0.5).slice(0, 5);
+        for (const c of codes) features!.activate(c);
+        const lists = codes.map((c) => numbering.suggest(taken, 5, 'US', `US-${c}`));
+        const numbers = [0, 1, 2, 3, 4].flatMap((i) => lists.map((l) => l[i])).filter((n): n is string => !!n).slice(0, 5);
+        return { numbers: numbers.map((e164) => ({ e164, display: numbering.display(e164) })) };
+      }
       const country = countryOf(ctx.url.searchParams.get('country'), u.country);
       const area = ctx.url.searchParams.get('area') ?? undefined;
       return { numbers: numbering.suggest(taken, 5, country, area).map((e164) => ({ e164, display: numbering.display(e164) })) };
@@ -554,7 +591,24 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       return { released: true };
     }],
 
-    // Swap your number for a new one. The old one is retired for good, and it works once every 30 days.
+    // A new account starts with a random number and may pick another one, once, as long as nobody has used it.
+    ['POST', /^\/api\/numbers\/choose$/, (ctx) => {
+      const u = requireUser(ctx);
+      const old = userNumbers(u.id)[0];
+      if ((u as any).chose_number || !old) throw new HttpError(409, 'You already have your number. You can burn it for a new one in Settings.');
+      const e164 = String(ctx.body.e164 ?? '');
+      if (e164 !== old.e164) {
+        assertFree(u, e164);
+        if (db.prepare('SELECT 1 FROM messages WHERE from_e164 = ?1 OR to_e164 = ?1 UNION SELECT 1 FROM call_logs WHERE from_e164 = ?1 OR to_e164 = ?1').get(old.e164)) throw new HttpError(409, 'Your number was already used. You can burn it for a new one in Settings.');
+        if (!claimNumber(db, e164, u.id, true)) throw new HttpError(409, 'Number already taken');
+        purgeNumber(db, old.e164);
+        db.prepare('DELETE FROM numbers WHERE e164 = ?').run(old.e164); // never used: free for the next person
+      }
+      db.prepare('UPDATE users SET chose_number = 1 WHERE id = ?').run(u.id);
+      return { e164, display: numbering.display(e164) };
+    }],
+
+    // Swap your number for a new one ({ e164 } = the one you picked). The old one is retired for good, and it works once every 30 days.
     ['POST', /^\/api\/numbers\/burn$/, (ctx) => {
       const u = requireUser(ctx);
       const old = userNumbers(u.id)[0];
@@ -562,12 +616,14 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       if (old.warning) throw new HttpError(403, UNDER_REVIEW);
       const after = ((u as any).burned_at ?? -BURN_WAIT_MS) + BURN_WAIT_MS, now = Date.now();
       if (after > now) throw new HttpError(409, `You can get another new number in ${Math.ceil((after - now) / 86400_000)} day(s).`, { after });
-      let e164 = '';
+      let e164 = String(ctx.body.e164 ?? '');
+      if (e164) assertFree(u, e164);
       db.exec('BEGIN');
       try {
         releaseNumber(db, old.e164, now, true);
-        e164 = assignRandom(u.id, numbering.locate(old.e164)!.plan.country, undefined, true);
-        db.prepare('UPDATE users SET burned_at = ? WHERE id = ?').run(now, u.id);
+        if (!e164) e164 = assignRandom(u.id, numbering.locate(old.e164)!.plan.country, undefined, true);
+        else if (!claimNumber(db, e164, u.id, true)) throw new HttpError(409, 'Number already taken, pick another one');
+        db.prepare('UPDATE users SET burned_at = ?, chose_number = 1 WHERE id = ?').run(now, u.id);
         db.exec('COMMIT');
       } catch (e) {
         db.exec('ROLLBACK');
@@ -849,7 +905,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const loc = numbering.locate(e164);
       if (!loc || !numbering.assignable(loc.plan.country).includes(e164)) throw new HttpError(400, 'Not an assignable number (system, or looks like an emergency number)');
       const r = db.prepare(`INSERT INTO numbers (e164, user_id, kind, created_at) VALUES (?, ?, 'user', ?)
-                            ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL, warning = NULL, warning_note = NULL WHERE numbers.user_id IS NULL AND numbers.burned = 0`)
+                            ON CONFLICT(e164) DO UPDATE SET user_id = excluded.user_id, kind = 'user', released_at = NULL, warning = NULL, warning_note = NULL, cleared_at = NULL WHERE numbers.user_id IS NULL AND numbers.burned = 0`)
         .run(e164, target.id, Date.now());
       if (r.changes !== 1) throw new HttpError(409, 'Number already owned, or burned by its last owner');
       discardVoicemail(e164, purgeNumber(db, e164));
@@ -901,7 +957,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   ];
 
   features = createFeatures({
-    db, config, numbering, requireUser, requireAdmin, requireStaff, requireService, platformArgs, requireLinked, userNumbers, ownerOf, getUser, emit,
+    db, config, numbering, requireUser, requireAdmin, requireStaff, watchFraud, requireService, platformArgs, requireLinked, userNumbers, ownerOf, getUser, emit,
     sendMessage, sendGroupMessage, pickFrom, groupMembers, assignRandom, taken,
   });
   routes.push(...(features.routes as Route[]));
@@ -939,6 +995,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
   const logCall = (from: string, to: string, result: string) => {
     const id = Number(db.prepare('INSERT INTO call_logs (from_e164, to_e164, started_at, result) VALUES (?, ?, ?, ?)').run(from, to, Date.now(), result).lastInsertRowid);
     syncCall(from, to);
+    watchFraud(from);
     return id;
   };
   const fsXml = (p: URLSearchParams): string => {
@@ -971,7 +1028,7 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
           if (!o?.user_id) return;
           if (UUID.test(uuid)) ringing.set(callee, { uuid, at: Date.now() });
           const who = caller ? ownerOf(caller) : undefined;
-          const name = who?.display_name ? `${who.warning ? `⚠️ ${who.warning.toUpperCase()} WARNING: ` : ''}${who.display_name}${who.verified ? ' ✔' : ''}` : null;
+          const name = who?.display_name ? `${who.warning ? `⚠️ ${WARNING_LABEL[who.warning]}: ` : ''}${who.display_name}${who.verified ? ' ✔' : ''}` : null;
           emit({ type: 'call.incoming', recipientUserId: o.user_id, recipientLinked: [],
             data: { from: caller ?? '', fromDisplay: caller ? numbering.display(caller) : 'Unknown', fromName: name ?? '', to: callee, createdAt: Date.now() } });
         },

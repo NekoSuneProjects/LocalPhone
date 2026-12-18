@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../api.dart';
+import 'pick_number.dart';
 import '../main.dart' show notRealPhone;
 import '../push.dart';
 import '../sip.dart';
@@ -82,16 +83,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _addNumber() async {
     try {
-      final options = await widget.api.suggestNumbers();
+      final regions = await widget.api.numberRegions();
       if (!mounted) return;
-      final pick = await showDialog<String>(
-        context: context,
-        builder: (c) => SimpleDialog(title: const Text('Pick a number'), children: [
-          for (final n in options) SimpleDialogOption(onPressed: () => Navigator.pop(c, n['e164'] as String), child: Text(n['display'])),
-        ]),
-      );
-      if (pick == null) return;
-      await widget.api.claimNumber(pick);
+      if (regions.isEmpty) {
+        await widget.api.randomNumber();
+      } else {
+        final pick = await pickNumber(context, widget.api, regions, title: 'Choose your number');
+        if (pick == null) return;
+        await widget.api.claimNumber(pick);
+      }
       await widget.api.refreshMe();
       setState(() {});
     } catch (e) {
@@ -105,15 +105,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (days > 0) return _snack('You can get another new number in $days day${days == 1 ? '' : 's'}.');
     final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(
       title: Text('Burn ${n.display}?'),
-      content: const Text('You get a new number right away. The old number stops working for good: you can never use it again, and its texts, calls, groups and voicemail are gone for you. '
+      content: Text('${n.e164.startsWith('+1') ? 'You choose a state and a new number next.' : 'You get a random new number right away.'} The old number stops working for good: you can never use it again, and its texts, calls, groups and voicemail are gone for you. '
           'Your contacts stay. People need your new number to reach you.\n\nYou can do this once every 30 days.'),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
-        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Burn and get a new one')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(n.e164.startsWith('+1') ? 'Choose a new number' : 'Get a new number')),
       ]));
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     try {
-      final fresh = await widget.api.burnNumber();
+      final regions = await widget.api.numberRegions(); // empty = always a random number (UK)
+      if (!mounted) return;
+      final pick = regions.isEmpty ? null : await pickNumber(context, widget.api, regions, title: 'Choose your new number');
+      if (pick == null && regions.isNotEmpty) return;
+      final fresh = await widget.api.burnNumber(pick);
       await widget.api.refreshMe();
       if (mounted) setState(() {});
       _snack('Your new number: $fresh');

@@ -463,7 +463,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           PopupMenuButton<String>(
             tooltip: 'Staff: warn about this number', icon: const Icon(Icons.flag_outlined), onSelected: _flag,
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'scam', child: Text('Flag as scam')), const PopupMenuItem(value: 'abuse', child: Text('Flag as abuse')),
+              for (final w in staffWarnings) PopupMenuItem(value: w, child: Text('Flag as $w')),
               if (_who?.warning != null) const PopupMenuItem(value: '', child: Text('Remove warning')),
             ],
           ),
