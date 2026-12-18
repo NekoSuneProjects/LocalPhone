@@ -34,7 +34,8 @@ for (let i = 0; i < 2; i++) {
   await A.js(`callNumber('${u[1].n}'); 1`); await B.until('RINGS after pressing Call', `$('cState').textContent === 'Incoming call'`);
   if (!i) { const n = B.logs.length; await end(A); if (!await B.until('stops ringing when the caller hangs up', `$('cMain').hidden`, 6000)) { console.log('BLOG', B.logs.slice(Math.max(0, n - 4)).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); console.log('BLOG A', A.logs.slice(-12).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); } }
 }
-await B.js(`$('cAnswer').click(); 1`);
+await B.js(`(() => { window.E = []; const P = RTCPeerConnection.prototype; for (const m of ['setRemoteDescription', 'createAnswer', 'setLocalDescription', 'createOffer']) { const o = P[m]; P[m] = function (...a) { return o.apply(this, a).then((r) => (E.push(m + ' ok'), r), (e) => { E.push(m + ' ' + e + (a[0]?.sdp ? '\\n' + a[0].sdp : '')); throw e; }); }; } const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => g(c).then((r) => (E.push('mic ok'), r), (e) => { E.push('mic ' + e); throw e; }); })(); 1`);
+const nb = B.logs.length; await B.js(`$('cAnswer').click(); 1`); for (const ms of [50, 500, 2000]) { await sleep(ms); console.log('DBG', ms, await B.js(`$('cState').textContent + ' / ' + $('cNote').textContent + ' / ' + $('cAnswer').hidden`)); } console.log('DBG', String(await B.js(`E.join(' ;; ')`)).replace(/\r?\n/g, '\nDBG   ')); console.log('DBG', B.logs.slice(nb).join(' ## ').replace(/\r?\n/g, '\nDBG   ')); if (await B.js(`$('cState').textContent !== 'In a call'`)) process.exit(1);
 for (const p of [A, B]) { await p.until('in a call', `$('cState').textContent === 'In a call'`); await p.until('hears the other side', peak); }
 await C.js(`callNumber('${u[1].n}'); 1`);
 await C.until('told: already in another call', `/already in another call/.test($('cNote').textContent)`);
