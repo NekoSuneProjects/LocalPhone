@@ -7,7 +7,8 @@ import type { EmergencyChecker } from './emergency.ts';
 
 export type DialResult =
   | { kind: 'emergency'; code: string; message: string }
-  | { kind: ShortCodeAction; e164: string; display: string }
+  | { kind: 'support' | 'echo'; e164: string; display: string }
+  | { kind: 'voicemail'; display: string } // everyone's own mailbox: there is no number behind it
   | { kind: 'conference'; e164: string; display: string } // e164 = what to dial, e.g. *3100
   | { kind: 'internal'; e164: string; display: string; country: string }
   | { kind: 'invalid'; reason: 'empty' | 'not_in_network' | 'extra_zero' };
@@ -108,6 +109,7 @@ export class Numbering {
     const room = CONFERENCE.exec(code)?.[1];
     if (room) return { kind: 'conference', e164: code, display: `Conference room ${room}` };
     const sc = home.shortCodes[code] ?? SHORT_CODES[code];
+    if (sc === 'voicemail') return { kind: sc, display: 'Voicemail' };
     if (sc) {
       const e164 = '+' + home.countryCode + (sc === 'echo' ? home.echoNsn : home.supportNsn);
       return { kind: sc, e164, display: this.display(e164) };

@@ -27,6 +27,14 @@
   .row > div { flex:1; min-width:0; overflow-wrap:anywhere; } .row small { display:block; color:var(--dim); }
   #ring { background:#14532d; padding:.6rem 1rem; } #ring:empty { display:none; }
   #cdlg form { display:flex; flex-direction:column; gap:.6rem; min-width:260px; } #cdlg .btns { display:flex; gap:.5rem; justify-content:flex-end; } #cdlg label.chk { display:flex; gap:.5rem; align-items:center; } #cdlg .chk input { flex:none; }
+  #call { position:fixed; right:1rem; bottom:1rem; z-index:5; width:min(440px, calc(100vw - 2rem)); max-height:calc(100vh - 2rem); overflow:auto; background:var(--card); border:2px solid var(--acc); border-radius:14px; padding:1rem; box-shadow:0 8px 30px #000a; }
+  #cMain > p { margin:.1rem 0 .7rem; color:var(--dim); } #cName { margin:0; font-size:1.2rem; overflow-wrap:anywhere; }
+  .keys { display:flex; flex-wrap:wrap; gap:.5rem; } #cEnd { background:#b91c1c; color:#fff; } [aria-pressed=true] { background:#134e4a !important; }
+  #cVideo { position:relative; background:#000; border-radius:10px; margin-bottom:.7rem; min-height:140px; overflow:hidden; } #rvideo { width:100%; max-height:55vh; display:block; }
+  #lvideo { position:absolute; right:.5rem; bottom:.5rem; width:30%; border-radius:8px; border:1px solid var(--line); background:#000; } #lvideo.mirror { transform:scaleX(-1); }
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:.5rem; max-width:260px; } .pad button { font-size:1.3rem; } #cKeys { margin-top:.7rem; }
+  .dialer { display:flex; flex-direction:column; gap:.8rem; max-width:340px; } .dialer input { font-size:1.4rem; flex:none; }
+  #phState { color:var(--dim); font-size:.9rem; }
   .m { max-width:70%; padding:.5rem .8rem; border-radius:14px; background:var(--card); white-space:pre-wrap; word-wrap:break-word; }
   .m.out { align-self:flex-end; background:#115e59; }
   .m img { max-width:240px; border-radius:8px; display:block; }
@@ -66,7 +74,7 @@
 </form>
 
 <div id="app" hidden style="display:contents">
-  <header><h1>📞 LocalPhone</h1><span id="me"></span><nav aria-label="Main"><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></nav></header>
+  <header><h1>📞 LocalPhone</h1><span id="me"></span><span id="phState" role="status"></span><nav aria-label="Main"><button class="ghost" id="phBtn">📞 Phone</button><button class="ghost" id="ctBtn">👤 Contacts</button><button class="ghost" id="clBtn">🕘 Calls</button><button class="ghost" id="vmBtn">📼 Voicemail</button><button class="ghost" id="out">Log out</button></nav></header>
   <div id="ring" role="alert"></div>
   <main>
     <aside aria-label="Conversations">
@@ -74,12 +82,28 @@
       <ul id="threads"></ul>
     </aside>
     <section>
-      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button></div>
+      <div class="bar"><h2 id="peer" style="flex:1;font-size:1rem;margin:0" tabindex="-1">Select a conversation</h2><button class="ghost" id="saveBtn" hidden>👤 Save contact</button><button class="ghost" id="callBtn" disabled>📞 Call</button><button class="ghost" id="vcallBtn" disabled>🎥 Video call</button></div>
       <div id="msgs" role="log" aria-labelledby="peer" tabindex="0"></div>
       <form class="send" id="send"><label class="sr" for="text">Text message</label><input id="text" placeholder="Text message" autocomplete="off" disabled><button id="sendBtn" disabled>Send</button></form>
     </section>
   </main>
 </div>
+
+<section id="call" hidden aria-label="Call" style="display:block">
+  <div id="cMain">
+    <div id="cVideo" hidden><video id="rvideo" autoplay playsinline muted aria-label="Their picture"></video><video id="lvideo" autoplay playsinline muted aria-label="Your picture"></video></div>
+    <h2 id="cName"></h2><p><span id="cState" role="status"></span> <span id="cTime"></span></p>
+    <div class="keys">
+      <button id="cAnswer">📞 Answer</button><button id="cAnswerV">🎥 Answer with video</button>
+      <button class="ghost" id="cMute">🎤 Mute</button><button class="ghost" id="cHold">⏸ Hold</button><button class="ghost" id="cPad">⌨ Keypad</button>
+      <button class="ghost" id="cCam">📷 Camera</button><button class="ghost" id="cShare">🖥 Share screen</button><button class="ghost" id="cFull">⛶ Full screen</button>
+      <button id="cEnd">📵 Hang up</button>
+    </div>
+    <div id="cKeys" hidden></div>
+  </div>
+  <div id="cNote" role="alert"></div>
+  <audio id="raudio" autoplay></audio>
+</section>
 
 <dialog id="dlg" aria-labelledby="dlgText"><p id="dlgText"></p><form method="dialog"><button autofocus>OK</button></form></dialog>
 
@@ -92,6 +116,8 @@
   <div class="btns"><button type="button" class="ghost" id="ccancel">Cancel</button><button>Save</button></div>
 </form></dialog>
 
+<script src="/jssip.js"></script>
+<script src="/phone.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

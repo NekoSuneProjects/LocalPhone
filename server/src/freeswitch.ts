@@ -147,7 +147,8 @@ export function dialplanXml(params: URLSearchParams, deps: DialplanDeps): string
       return extension('lp-echo', [['answer'], ['speak', 'flite|kal|LocalPhone echo test. Speak and you will hear yourself.'], ['echo']]);
     case 'voicemail':
       if (!caller) return extension('lp-vm-anon', [['hangup', 'CALL_REJECTED']]);
-      return extension('lp-vm-check', [['answer'], ['voicemail', `check default \${domain_name} ${sipUser(caller)}`]]);
+      // The phone already logged in as this number: don't ask for the voicemail PIN as well.
+      return extension('lp-vm-check', [['answer'], ['set', 'voicemail_authorized=true'], ['voicemail', `check default \${domain_name} ${sipUser(caller)}`]]);
     case 'support':
       deps.logCall(from, r.e164, 'support');
       return extension('lp-support', [

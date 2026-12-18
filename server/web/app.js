@@ -45,7 +45,7 @@ async function api(method, path, body) {
   return j;
 }
 
-function logout() { token = null; es?.close(); clearInterval(poll); peer = view = null; $('msgs').replaceChildren(); $('threads').replaceChildren(); $('ring').replaceChildren(); localStorage.removeItem('lp.token'); show(); }
+function logout() { Phone.stop(); token = null; es?.close(); clearInterval(poll); peer = view = null; $('msgs').replaceChildren(); $('threads').replaceChildren(); $('ring').replaceChildren(); localStorage.removeItem('lp.token'); show(); }
 
 async function show() {
   $('login').hidden = !!token;
@@ -57,6 +57,7 @@ async function show() {
   await loadContacts();
   await loadThreads();
   listen();
+  Phone.start();
 }
 
 const mine = () => new Set(me.numbers.map((n) => n.e164));
@@ -77,9 +78,9 @@ function setView(v, title) {
   if (v !== 'chat') peer = null;
   $('peer').textContent = title;
   $('msgs').classList.toggle('list', v !== 'chat');
-  $('send').hidden = $('callBtn').hidden = v !== 'chat';
+  $('send').hidden = $('callBtn').hidden = $('vcallBtn').hidden = v !== 'chat';
   $('msgs').setAttribute('role', v === 'chat' ? 'log' : 'region');
-  for (const id of ['text', 'sendBtn', 'callBtn']) $(id).disabled = v !== 'chat';
+  for (const id of ['text', 'sendBtn', 'callBtn', 'vcallBtn']) $(id).disabled = v !== 'chat';
   updateSave();
 }
 function updateSave() {
@@ -151,7 +152,7 @@ function renderRich(r) {
     for (const a of c.actions || []) {
       if (a.type === 'url') card.append(el('div', {}, el('a', { href: a.value, textContent: '🔗 ' + a.label, target: '_blank', rel: 'noopener noreferrer' })));
       else if (a.type === 'location') { const [la, lo] = a.value.split(','); card.append(el('div', {}, el('a', { href: mapUrl(la, lo), textContent: '📍 ' + a.label, target: '_blank', rel: 'noopener noreferrer' }))); }
-      else if (a.type === 'call') card.append(el('button', { className: 'ghost', textContent: '📞 ' + a.label, onclick: () => api('POST', '/api/calls/click-to-call', { to: a.value }).then((x) => alertBox(x.message)).catch((e) => alertBox(e.message)) }));
+      else if (a.type === 'call') card.append(el('button', { className: 'ghost', textContent: '📞 ' + a.label, onclick: () => callNumber(a.value) }));
       else card.append(el('button', { className: 'ghost', textContent: '↩ ' + a.label, onclick: () => quick(a.value) }));
     }
     return card;
@@ -214,11 +215,32 @@ $('send').onsubmit = async (ev) => {
   try { await api('POST', '/api/messages', { to: peer, body }); $('text').value = ''; await refresh('messages'); }
   catch (e) { alertBox(e.data?.kind === 'emergency' ? '🚨 ' + e.message : e.message); }
 };
-const callNumber = async (to) => {
-  try { const r = await api('POST', '/api/calls/click-to-call', { to }); alertBox(r.message); }
-  catch (e) { alertBox(e.message + ' (Calling from the browser rings your LocalPhone app or desk phone first.)'); }
+/** Call from this page. If calls can't connect here, ring your app or desk phone and connect that one. */
+const callNumber = async (to, withVideo = false) => {
+  try {
+    const r = await check(to); // emergency numbers stop here
+    if (!r) return;
+    const target = r.kind === 'internal' ? r.e164 : to.replace(/[^\d*#+]/g, '');
+    const title = r.kind === 'voicemail' ? 'Voicemail' : r.kind === 'echo' ? 'Echo test' : r.kind === 'support' ? 'LocalPhone Support' : names.get(r.e164) || r.name || (r.e164.startsWith('+') ? pretty(r.e164) : r.display);
+    if (!(await Phone.dial(target, { withVideo, title }))) alertBox((await api('POST', '/api/calls/click-to-call', { to: target })).message);
+  } catch (e) { alertBox(e.message); }
 };
 $('callBtn').onclick = () => callNumber(peer);
+$('vcallBtn').onclick = () => callNumber(peer, true);
+
+// ---------- dial pad ----------
+$('phBtn').onclick = () => {
+  setView('phone', 'Phone');
+  const num = el('input', { id: 'dialTo', inputMode: 'tel', autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter') go(false); } });
+  num.setAttribute('aria-label', 'Number to call');
+  const go = (v) => { if (num.value.trim()) callNumber(num.value.trim(), v); };
+  const service = (name, code) => el('button', { className: 'ghost', textContent: `${name} ${code}`, onclick: () => { num.value = code; go(false); } });
+  $('msgs').append(el('div', { className: 'dialer' }, num, Phone.pad((k) => { Phone.key(k); num.value += k; }),
+    el('div', { className: 'keys' }, el('button', { textContent: '📞 Call', onclick: () => go(false) }), el('button', { className: 'ghost', textContent: '🎥 Video call', onclick: () => go(true) })),
+    el('div', { className: 'keys' }, service('Voicemail', '*86'), service('Support', '611'), service('Echo test', '*43'), service('Conference', '*3100')),
+    el('p', { className: 'note', textContent: 'Calls use your microphone in this page. Keep the page open to be called. LocalPhone cannot call emergency services.' })));
+  num.focus();
+};
 
 // ---------- contacts ----------
 let cdone = null; // runs after saving
@@ -334,7 +356,7 @@ let live = false, poll = null, polled = 0;
 const notify = (title, body) => { if (window.Notification?.permission === 'granted') try { new Notification(title, { body }); } catch { /* not supported on this phone */ } };
 function ringing(d) {
   const who = d && (names.get(d.from) || d.fromName || pretty(d.from));
-  $('ring').textContent = d ? `📞 ${who} is calling. Answer in the LocalPhone app or on your desk phone.` : '';
+  $('ring').textContent = d && !Phone.ready() ? `📞 ${who} is calling. Answer in the LocalPhone app or on your desk phone.` : '';
   clearTimeout(ringing.off);
   if (d) { notify('📞 Incoming call', who); ringing.off = setTimeout(() => ringing(null), 60_000); }
 }
@@ -347,6 +369,7 @@ function listen() {
   on('sync', (d) => later(d.what));
   on('message.new', (d) => { later('messages'); if (!d.muted && (document.hidden || d.from !== peer)) notify(`💬 ${names.get(d.from) || d.fromName}`, d.body || 'Attachment'); });
   on('message.status', () => later('messages'));
+  on('call.media', (d) => Phone.remoteVideo(d.from, d.video !== 'off'));
   on('message.updated', () => later('messages'));
   on('call.incoming', (d) => { ringing(d); later('calls'); });
   on('call.answered', () => { ringing(null); later('calls'); });
@@ -361,4 +384,5 @@ function listen() {
   }, 1000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && token) later('all'); });
+Phone.init();
 show().catch((e) => { if (token) alertBox(e.message); }); // a wrong login already logs out; a network error must not

@@ -32,7 +32,7 @@ jobs:
         working-directory: bridge
         run: npm ci && npm test
       - name: Web client syntax
-        run: node --check server/web/app.js
+        run: node --check server/web/app.js && node --check server/web/phone.js
       - name: Shell scripts syntax
         run: |
           sh -n freeswitch/docker-entrypoint.sh

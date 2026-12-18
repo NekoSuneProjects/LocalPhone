@@ -188,20 +188,24 @@ class SIPUAHelper extends EventManager {
         uaSettings.terminateOnMediaPortZero;
 
     try {
-      _ua = UA(_settings);
+      // LocalPhone: a stopped connection reports "disconnected"/"unregistered" late; that must not overwrite the new one.
+      final UA ua = _ua = UA(_settings);
       _ua!.on(EventSocketConnecting(), (EventSocketConnecting event) {
+        if (!identical(ua, _ua)) return;
         logger.d('connecting => $event');
         _notifyTransportStateListeners(
             TransportState(TransportStateEnum.CONNECTING));
       });
 
       _ua!.on(EventSocketConnected(), (EventSocketConnected event) {
+        if (!identical(ua, _ua)) return;
         logger.d('connected => $event');
         _notifyTransportStateListeners(
             TransportState(TransportStateEnum.CONNECTED));
       });
 
       _ua!.on(EventSocketDisconnected(), (EventSocketDisconnected event) {
+        if (!identical(ua, _ua)) return;
         logger.d('disconnected => ${event.cause}');
         _notifyTransportStateListeners(TransportState(
             TransportStateEnum.DISCONNECTED,
@@ -209,6 +213,7 @@ class SIPUAHelper extends EventManager {
       });
 
       _ua!.on(EventRegistered(), (EventRegistered event) {
+        if (!identical(ua, _ua)) return;
         logger.d('registered => ${event.cause}');
         _registerState = RegistrationState(
             state: RegistrationStateEnum.REGISTERED, cause: event.cause);
@@ -216,6 +221,7 @@ class SIPUAHelper extends EventManager {
       });
 
       _ua!.on(EventUnregister(), (EventUnregister event) {
+        if (!identical(ua, _ua)) return;
         logger.d('unregistered => ${event.cause}');
         _registerState = RegistrationState(
             state: RegistrationStateEnum.UNREGISTERED, cause: event.cause);
@@ -223,6 +229,7 @@ class SIPUAHelper extends EventManager {
       });
 
       _ua!.on(EventRegistrationFailed(), (EventRegistrationFailed event) {
+        if (!identical(ua, _ua)) return;
         logger.d('registrationFailed => ${event.cause}');
         _registerState = RegistrationState(
             state: RegistrationStateEnum.REGISTRATION_FAILED,

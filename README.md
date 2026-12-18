@@ -6,7 +6,7 @@ LocalPhone is a private phone network with its own +1 / +44 numbers, for Windows
 
 | Folder | What |
 |---|---|
-| [server/](server/) | Core API: numbers, support line, emergency block, texts/MMS/groups, voicemail, settings, push, FreeSWITCH routing, web client at `/` |
+| [server/](server/) | Core API: numbers, support line, emergency block, texts/MMS/groups, voicemail, settings, push, FreeSWITCH routing, web client at `/` (texts, contacts, voicemail, and calls with video and screen share) |
 | [bridge/](bridge/) | Bots: Discord (texts + **voice calls**), GameVox, Spacebar, Matrix, Stoat, generic relay (Root, Fluxer…) |
 | [app/](app/) | Flutter app (Windows / Linux / Android) |
 | [freeswitch/](freeswitch/) | Call server config (SIP/WebRTC, voicemail, conference, hold music) |
@@ -97,7 +97,7 @@ All numbers are made up: they come from ranges that are kept free for films and 
 
 | Dial | For |
 |---|---|
-| `*86` (or hold 1; UK also `1571`) | Voicemail |
+| `*86` (or hold 1; UK also `1571`) | Your voicemail. No PIN needed from your own phone |
 | `611` or `0` (UK also `150`) | LocalPhone Support |
 | `*43` | Echo test: hear yourself |
 | `*3` + room number, for example `*3100` | Conference room |
@@ -105,7 +105,7 @@ All numbers are made up: they come from ranges that are kept free for films and 
 UK users see UK numbers as `07700 900123`, `020 7946 0123` or `0121 496 0123`, and everybody else as `+44 7700 900123`. US users see `(202) 555-0123`, and everybody else `+1 (202) 555-0123`. Settings > Number format changes this.
 
 ## Tests
-`npm test` in `server/` (40 tests) and `bridge/` (5 tests), `flutter test` in `app/` (4 tests + 1 that needs a running server).
+`npm test` in `server/` (42 tests) and `bridge/` (5 tests), `flutter test` in `app/` (7 tests + 1 that needs a running server).
 
 ## Releasing the apps
 [.github/workflows/app.yml](.github/workflows/app.yml) tests every push. A git tag like `v1.0.0` also builds Windows (installer + zip), Linux (tar.gz) and Android (APK), and puts them in a **draft** release for you to check and publish. First set the Android signing secrets ([app/README.md](app/README.md)), and go through section 7 of [TODO.md](TODO.md).

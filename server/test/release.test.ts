@@ -297,3 +297,25 @@ test('live updates: every open device hears about texts, calls and contacts', as
   assert.deepEqual([done.live, done.result, done.durationS], [null, 'answered', 7]);
   ea.close(); eb.close();
 });
+
+test('the voicemail code is not shown as the support line', async () => {
+  const a = await reg('vmcode');
+  for (const input of ['*86', '*97']) {
+    const r = (await call('POST', '/api/dial/check', { input }, a.token)).data;
+    assert.deepEqual([r.kind, r.display, r.e164], ['voicemail', 'Voicemail', undefined]);
+  }
+  const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': '*86', variable_sip_auth_username: a.num.slice(1) });
+  assert.ok(xml.includes('voicemail_authorized=true')); // no PIN question: the phone is logged in
+  assert.ok(!(await fs({ section: 'dialplan', 'Caller-Destination-Number': '*86' })).includes('voicemail_authorized')); // unknown caller: refused
+  assert.ok(xml.includes('lp-vm-check') && xml.includes(`check default \${domain_name} ${a.num.slice(1)}`), xml);
+});
+
+test('the web page has everything for calls in the browser', async () => {
+  for (const f of ['/', '/app.js', '/phone.js', '/jssip.js']) {
+    const r = await fetch(base + f);
+    assert.equal(r.status, 200, f);
+    assert.match(r.headers.get('content-security-policy')!, /connect-src 'self'/);
+    assert.ok((await r.text()).length > 1000, f);
+  }
+  assert.equal((await fetch(base + '/package.json')).status, 404);
+});

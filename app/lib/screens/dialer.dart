@@ -72,7 +72,7 @@ class _DialerScreenState extends State<DialerScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.message ?? 'Number not in the LocalPhone network.')));
         return;
       }
-      if (!widget.sip.registered) {
+      if (!await widget.sip.ready()) {
         // No SIP login on this device: ask the server to ring our other devices and connect (click-to-call).
         final res = await widget.api.clickToCall(r.kind == 'internal' ? r.e164! : _number);
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['message'] ?? 'Calling via your other devices…')));

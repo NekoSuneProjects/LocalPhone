@@ -337,7 +337,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (!mounted) return;
       if (r.kind == 'emergency') return showEmergencyDialog(context, number, r.message ?? '');
       if (!r.canCall || r.e164 == null) throw ApiException(0, r.message ?? 'Not a LocalPhone number', const {});
-      if (widget.sip.registered) {
+      if (await widget.sip.ready()) {
         await widget.sip.call(r.e164!.substring(1), title: widget.api.contactFor(r.e164!)?['name'] ?? r.name ?? r.display);
       } else {
         final x = await widget.api.clickToCall(r.e164!);

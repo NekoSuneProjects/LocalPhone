@@ -38,7 +38,7 @@ class ContactsScreenState extends State<ContactsScreen> {
   Future<void> _call(String e164) async {
     if (!e164.startsWith('+')) return;
     try {
-      if (widget.sip.registered) {
+      if (await widget.sip.ready()) {
         await widget.sip.call(e164.replaceFirst('+', ''), title: widget.api.nameOf(e164));
       } else {
         _snack((await widget.api.clickToCall(e164))['message'] ?? 'Calling…');

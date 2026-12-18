@@ -118,6 +118,7 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
   /// Log this device out of calling (used on log out, so the next user doesn't get these calls).
   Future<void> disconnect() async {
     _name = null;
+    _retry?.cancel();
     current?.call.hangup();
     other?.call.hangup();
     if (registration.state != RegistrationStateEnum.NONE) helper.stop();
@@ -141,6 +142,24 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
       helper.register();
     } else {
       unawaited(connect(_name!).catchError((_) => false));
+    }
+  }
+
+  /// Before a call: are we logged in for calls? If not, log in again now and wait a moment.
+  Future<bool> ready() async {
+    if (registered) return true;
+    if (_name == null || current != null) return registered;
+    if (registration.state != RegistrationStateEnum.NONE || DateTime.now().difference(_loginAt) > const Duration(seconds: 5)) await _again();
+    return waitRegistered(const Duration(seconds: 8));
+  }
+
+  Timer? _retry;
+  Future<void> _again() async {
+    _loginAt = DateTime.now();
+    try {
+      await connect(_name!);
+    } catch (e) {
+      debugPrint('SIP login: $e');
     }
   }
 
@@ -496,6 +515,13 @@ class SipService extends ChangeNotifier implements SipUaHelperListener {
   void registrationStateChanged(RegistrationState state) {
     registration = state;
     if (registered) _loginAt = DateTime.now();
+    // A refused or unanswered login is not repeated by the SIP stack (a lost connection is).
+    _retry?.cancel();
+    if (state.state == RegistrationStateEnum.REGISTRATION_FAILED) {
+      _retry = Timer(const Duration(seconds: 20), () {
+        if (!registered && _name != null && current == null) unawaited(_again());
+      });
+    }
     notifyListeners();
   }
 

@@ -142,7 +142,7 @@ class VoicemailScreenState extends State<VoicemailScreen> {
                     trailing: PopupMenuButton<String>(
                       onSelected: (a) async {
                         if (a == 'call') {
-                          if (widget.sip.registered) {
+                          if (await widget.sip.ready()) {
                             await widget.sip.call((v['from_e164'] as String).replaceFirst('+', ''), title: widget.api.nameOf(v['from_e164']));
                           } else {
                             final r = await widget.api.clickToCall(v['from_e164']);

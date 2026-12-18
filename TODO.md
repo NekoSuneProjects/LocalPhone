@@ -219,7 +219,7 @@ Real RCS goes through phone carriers / Google Jibe, which LocalPhone never touch
 - [x] (staff extensions, set in Settings > Admin, dialed in the support menu) Extensions (e.g. +1 ... 555-0100 ext. 12)
 - [x] Ringtones + per-contact ringtones
 - [x] Number directory / lookup (opt-in)
-- [x] (server serves it at /: texts, voicemail, click-to-call; no in-browser audio) Web client (browser) for later
+- [x] (server serves it at /: texts, contacts, voicemail, voice and video calls, screen share) Web client (browser)
 
 ## 4e. Multi-platform bridges (not just Discord)
 Build the bot as **one core + adapters**, so every platform gets the same features (calls, texts, voicemail, support tickets, `/call`, `/text`, `/link`).

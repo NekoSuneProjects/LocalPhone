@@ -1010,6 +1010,9 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
     });
   };
 
+  const WEB_FILES = new Set(['/app.js', '/phone.js', '/jssip.js']);
+  /** The web page may only talk to this server, and to the calling server if that has another address. */
+  const wssOrigin = (() => { try { const u = new URL(config.sipWssUrl); return /^wss?:$/.test(u.protocol) ? ` ${u.protocol}//${u.host}` : ''; } catch { return ''; } })();
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -1017,13 +1020,13 @@ export function createApp(config: Config, db: Db = openDb(config.dbPath)) {
       const bearer = auth?.startsWith('Bearer ') ? auth.slice(7) : url.searchParams.get('token');
       const userId = bearer ? (bearer.startsWith('lpat_') ? integrations.userFromApiToken(bearer) : userFromLogin(bearer)) : null;
       // Web client (static files from server/web)
-      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/app.js')) {
-        const file = url.pathname === '/' ? 'index.html' : 'app.js';
+      if (req.method === 'GET' && (url.pathname === '/' || WEB_FILES.has(url.pathname))) {
+        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
         const body = await readFile(new URL(`../web/${file}`, import.meta.url));
         res.writeHead(200, {
           'content-type': file.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
-          'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self'; frame-ancestors 'none'",
-          'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-cache',
+          'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; connect-src 'self'" + wssOrigin,
+          'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': file === 'jssip.js' ? 'public, max-age=86400' : 'no-cache',
         });
         return res.end(body);
       }

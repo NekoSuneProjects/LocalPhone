@@ -154,7 +154,9 @@ ${['client_id', 'redirect_uri', 'state', 'response_type'].map((k) => `<input typ
       const vars = `{origination_caller_id_number=${target},origination_caller_id_name=LocalPhone callback,lp_from=${me.e164},ignore_early_media=true}`;
       const reply = await esl.api(`originate ${vars}user/${myDigits}@${h.config.sipDomain} ${target} XML localphone`);
       // 409, not 502: Cloudflare and other proxies replace 502 answers with their own page, which hides the reason
+      if (!reply.startsWith('+OK')) console.warn('Click-to-call failed:', reply.trim().slice(0, 100));
       if (!reply.startsWith('+OK')) throw new HttpError(409, /USER_NOT_REGISTERED/.test(reply) ? 'None of your phones is connected for calls. Open the LocalPhone app and wait for the green phone icon.'
+        : /DESTINATION_OUT_OF_ORDER|RECOVERY_ON_TIMER_EXPIRE|NORMAL_TEMPORARY_FAILURE/.test(reply) ? 'Your phone lost its connection for calls. Close LocalPhone completely, open it again and wait for the green phone icon.'
         : /NO_ANSWER|CALL_REJECTED|ORIGINATOR_CANCEL/.test(reply) ? 'Your phone was not answered' : `Call failed: ${reply.trim().slice(0, 100)}`);
       return { ok: true, message: `Your phone will ring, then it connects to ${'display' in r ? r.display : target}.` };
     }],
