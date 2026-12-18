@@ -327,3 +327,25 @@ test('an existing number that cannot be reached goes to its voicemail', async ()
   assert.match(xml, new RegExp(`application="bridge".*application="answer".*application="voicemail" data="default \\$\\{domain_name\\} ${b.num.slice(1)}"`));
   assert.match(await fs({ section: 'directory', user: b.num.slice(1) }), /name="vm-enabled" value="true"/); // the mailbox exists
 });
+
+test('every account can call every other account, also in another country', async () => {
+  const make = async (username: string, country: string) => {
+    const r = await call('POST', '/api/register', { username, password: 'password123', country });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return { token: r.data.token as string, num: r.data.user.numbers[0].e164 as string };
+  };
+  const all = [await make('gbone', 'GB'), await make('gbtwo', 'GB'), await make('usone', 'US'), await make('ustwo', 'US')];
+  for (const from of all) for (const to of all) {
+    if (from === to) continue;
+    const sip = to.num.slice(1); // what the apps, the website and transfers really dial: no +
+    for (const dest of [sip, to.num, '00' + sip]) {
+      const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': dest, variable_sip_auth_username: from.num.slice(1) });
+      assert.ok(xml.includes('lp-internal') && xml.includes(`user/${sip}@`), `${from.num} dials ${dest}: ${xml}`);
+    }
+    assert.equal((await call('POST', '/api/dial/check', { input: sip }, from.token)).data.e164, to.num);
+  }
+  for (const from of all) for (const dest of ['911', '44999', '1911', '442079460999', '13125559999', '447911123456']) {
+    const xml = await fs({ section: 'dialplan', 'Caller-Destination-Number': dest, variable_sip_auth_username: from.num.slice(1) });
+    assert.ok(!xml.includes('application="bridge"'), `${dest} must never connect`);
+  }
+});

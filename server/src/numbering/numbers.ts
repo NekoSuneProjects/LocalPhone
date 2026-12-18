@@ -116,8 +116,13 @@ export class Numbering {
     }
 
     // 3. Full numbers - must be inside one of our fictional ranges.
-    const e164 = this.toE164(t, homeCountry);
-    const loc = e164 ? this.locate(e164) : null;
+    let e164 = this.toE164(t, homeCountry);
+    let loc = e164 ? this.locate(e164) : null;
+    // Phones dial full numbers without the +, e.g. 447700900123. That is not a local number of the caller's country.
+    if (!loc && /^\d+$/.test(t)) {
+      const full = this.locate('+' + t);
+      if (full) { e164 = '+' + t; loc = full; }
+    }
     if (/^(\+|00|011)440/.test(t)) return { kind: 'invalid', reason: 'extra_zero' }; // +44 07700...: the 0 must go
     if (!e164 || !loc) return { kind: 'invalid', reason: 'not_in_network' };
     if (loc.nsn === loc.plan.supportNsn) return { kind: 'support', e164, display: this.display(e164) };
