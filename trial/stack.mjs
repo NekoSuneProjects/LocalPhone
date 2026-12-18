@@ -31,23 +31,32 @@ const [A, B, C] = [await open('a', u[0].t), await open('b', u[1].t), await open(
 const key = (p, k) => p.js(`$('cPad').click(); [...document.querySelectorAll('#cKeys button')].find((b) => b.textContent.trim().startsWith('${k}')).click(); $('cPad').click(); 1`);
 const end = async (p) => { await p.js(`$('cEnd').click(); 1`); await p.until('call ended', `$('cMain').hidden`); await sleep(1500); };
 for (let i = 0; i < 2; i++) {
-  await A.js(`callNumber('${u[1].n}'); 1`); await B.until('RINGS after pressing Call', `$('cState').textContent === 'Incoming call'`);
+  await A.js(`callNumber('${u[1].n}'); 1`); await B.until('RINGS after pressing Call', `!$('cMain').hidden && $('cState').textContent === 'Incoming call'`);
   if (!i) { const n = B.logs.length; await end(A); if (!await B.until('stops ringing when the caller hangs up', `$('cMain').hidden`, 6000)) { console.log('BLOG', B.logs.slice(Math.max(0, n - 4)).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); console.log('BLOG A', A.logs.slice(-12).join('\nBLOG ').replace(/\r\n/g, ' ~ ')); } }
 }
-await B.js(`(() => { window.E = []; const P = RTCPeerConnection.prototype; for (const m of ['setRemoteDescription', 'createAnswer', 'setLocalDescription', 'createOffer']) { const o = P[m]; P[m] = function (...a) { return o.apply(this, a).then((r) => (E.push(m + ' ok'), r), (e) => { E.push(m + ' ' + e + (a[0]?.sdp ? '\\n' + a[0].sdp : '')); throw e; }); }; } const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); navigator.mediaDevices.getUserMedia = (c) => g(c).then((r) => (E.push('mic ok'), r), (e) => { E.push('mic ' + e); throw e; }); })(); 1`);
-const nb = B.logs.length; await B.js(`$('cAnswer').click(); 1`); for (const ms of [50, 500, 2000]) { await sleep(ms); console.log('DBG', ms, await B.js(`$('cState').textContent + ' / ' + $('cNote').textContent + ' / ' + $('cAnswer').hidden`)); } console.log('DBG', String(await B.js(`E.join(' ;; ')`)).replace(/\r?\n/g, '\nDBG   ')); console.log('DBG', B.logs.slice(nb).join(' ## ').replace(/\r?\n/g, '\nDBG   ')); if (await B.js(`$('cState').textContent !== 'In a call'`)) process.exit(1);
-for (const p of [A, B]) { await p.until('in a call', `$('cState').textContent === 'In a call'`); await p.until('hears the other side', peak); }
+await B.js(`$('cAnswer').click(); 1`);
+for (const p of [A, B]) { await p.until('in a call', `!$('cMain').hidden && $('cState').textContent === 'In a call'`); await p.until('hears the other side', peak); }
 await C.js(`callNumber('${u[1].n}'); 1`);
 await C.until('told: already in another call', `/already in another call/.test($('cNote').textContent)`);
 await C.until('hears the voice', peak);
 await chan('busy call goes to voicemail', /voicemail/, 25000);
 await end(C); await end(A); await sleep(1000);
 for (const [k, re] of [['3', /lp-support-3/], ['2', /lp-support-2/], ['1', /lp-support-1/]]) {
-  await C.js(`callNumber('611'); 1`); await C.until('Support answers', `$('cState').textContent === 'In a call'`);
+  await C.js(`callNumber('611'); 1`); await C.until('Support answers', `!$('cMain').hidden && $('cState').textContent === 'In a call'`);
   await sleep(2000); await key(C, k); await chan(`Support takes key ${k} while the voice talks`, re);
   await end(C);
 }
-await C.js(`callNumber('611'); 1`); await C.until('Support answers', `$('cState').textContent === 'In a call'`); await sleep(1500); await key(C, '8'); await sleep(2500);
+await C.js(`callNumber('611'); 1`); await C.until('Support answers', `!$('cMain').hidden && $('cState').textContent === 'In a call'`); await sleep(1500); await key(C, '8'); await sleep(2500);
 await key(C, '3'); await sleep(200); await chan('Support: wrong key, then 3', /lp-support-3/, 25000); await end(C);
-await C.js(`callNumber('*86'); 1`); await C.until('voicemail answers', `$('cState').textContent === 'In a call'`); await C.until('voicemail talks', peak); await end(C);
+await C.js(`callNumber('*86'); 1`); await C.until('voicemail answers', `!$('cMain').hidden && $('cState').textContent === 'In a call'`); await C.until('voicemail talks', peak); await end(C);
+await C.js(`window.confirm = () => true; window.alert = (x) => { sessionStorage.said = x; }; $('burnBtn').click(); 1`);
+await C.until('states to choose from', `[...document.querySelectorAll('dialog button')].some((b) => b.textContent.includes('Texas'))`);
+await C.js(`[...document.querySelectorAll('dialog button')].find((b) => b.textContent.includes('Texas')).click(); 1`);
+await C.until('Texas numbers', `[...document.querySelectorAll('dialog button')].some((b) => /555/.test(b.textContent))`);
+await C.js(`[...document.querySelectorAll('dialog button')].find((b) => /555/.test(b.textContent)).click(); 1`);
+await C.until('told the new number', `!!sessionStorage.said`); console.log('ok   ', await C.js(`sessionStorage.said`)); await sleep(4000);
+await C.until('ready with the new number', `$('phState').textContent.includes('Ready')`);
+await A.js(`$('cMain').hidden || $('cEnd').click(); 1`); await A.js(`callNumber('${u[2].n}'); 1`); await A.until('old number is gone', `/not in service/i.test(document.body.innerText)`);
+await A.js(`document.querySelector('dialog[open]')?.close(); api('POST', '/api/calls/click-to-call', { to: '${u[1].n}' }).catch(() => {}); 1`); await A.until('click-to-call rings my own phone', `!$('cMain').hidden && $('cState').textContent === 'Incoming call'`);
+await A.js(`$('cAnswer').click(); 1`); await B.until('click-to-call then rings the other person', `!$('cMain').hidden && $('cState').textContent === 'Incoming call'`);
 console.log(ok ? 'ALL OK' : 'SOME FAILED'); process.exit(ok ? 0 : 1);
